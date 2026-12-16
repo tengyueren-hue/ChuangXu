@@ -27,11 +27,11 @@ def art():
  y,x=np.mgrid[0:600,0:1000]/600
  a=np.stack([103+165*y,145+95*y,245-77*y],2)
  im=I.fromarray(np.clip(a,0,255).astype('uint8'));d=D.Draw(im)
- 
+
  for j,c in enumerate(['#a1abec','#737adb','#454ebc','#1c2e7e','#101c50']):
   points=[(x,310+j*62+68*math.sin(x/175+j*1.23)+17*math.cos(x/70+j)+6*math.sin(x/23+j)) for x in range(1001)]
   d.polygon(points+[(1000,600),(0,600)],fill=c)
- 
+
  return im
 land=art()
 @cache(32)
@@ -103,7 +103,7 @@ def shell(im,r,stand=False):
   box(im,x+w/2-47,y+h-5,94,64,'#a4b4cd',5);box(im,x+w/2-110,y+h+48,220,13,'#93a7c4',6)
  box(im,x,y,w,h,'#111e35',31);box(im,x+11,y+11,w-22,h-22,'#bdcff5',21)
 def cursor(im,x,y,p=0):
- if 0<p<1: 
+ if 0<p<1:
   r=15+42*p;box(im,x-r,y-r,2*r,2*r,None,r,blue,4)
  d=D.Draw(im);points=[(x+a,y+b) for a,b in [(0,0),(2,47),(14,36),(24,56),(34,51),(24,32),(41,31),(0,0)]]
  d.polygon(points,fill='#071227');d.line(points,fill=white,width=3,joint='curve')

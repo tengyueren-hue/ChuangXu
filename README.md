@@ -1,5 +1,7 @@
 # 窗序
 
+[更新日志](CHANGELOG.md) · [版本下载](https://github.com/tengyueren-hue/ChuangXu/releases)
+
 Apple Silicon 上的 macOS 菜单栏平铺工具，使用 AppKit、SwiftUI 和辅助功能 API。最低构建目标为 macOS 15，本机验证环境为 macOS 27。
 
 ## 下载安装
