@@ -1,0 +1,7 @@
+#!/bin/zsh
+set -eu
+cd "${0:A:h}"
+mkdir -p build
+swiftc Tests/Fixture.swift -o build/abj_fixture
+swiftc Sources/{Access,Engine,Actions,Layout,LayoutCoordinator,Decorations,WindowBar,ScrollPanel,Continuous}.swift Tests/main.swift -o build/abj_tests
+build/abj_tests "$PWD/build/abj_fixture"

@@ -1,0 +1,187 @@
+import Cocoa
+
+struct WindowPage {
+    var ids:[ID]
+    var first:Int
+    var count:Int
+    var position:CGFloat=0
+    var heights=[CGFloat]()
+    var end:Int {first+count}
+    var visible:[ID] {Array(ids[first..<end])}
+    var overflow:Bool {ids.count>count}
+    var label:String {"\(first+1)–\(min(ids.count,Int(ceil(position))+count)) / \(ids.count)"}
+}
+
+final class ScrollInput {
+    var global:Any?,local:Any?
+    var amount:CGFloat=0
+    var last:TimeInterval=0
+    var latched=false
+    func install(_ engine:Engine) {
+        global=NSEvent.addGlobalMonitorForEvents(matching:.scrollWheel){[weak engine] event in engine?.scroll(event)}
+        local=NSEvent.addLocalMonitorForEvents(matching:.scrollWheel){[weak engine] event in
+            if event.window?.level != .popUpMenu && event.window?.title != "窗序设置" {engine?.scroll(event)}
+            return event
+        }
+    }
+    func step(_ event:NSEvent)->Int {
+        guard event.momentumPhase.isEmpty else{return 0}
+        if event.phase.contains(.began) || event.timestamp-last>0.24 {amount=0;latched=false}
+        last=event.timestamp
+        guard !latched,abs(event.scrollingDeltaY)>abs(event.scrollingDeltaX) else{return 0}
+        let precise=event.hasPreciseScrollingDeltas
+        let sign:CGFloat=precise && !event.isDirectionInvertedFromDevice ? 1 : -1
+        amount+=event.scrollingDeltaY*sign
+        guard abs(amount)>=(precise ? 16:1) else{return 0}
+        latched=true
+        return amount>0 ? 1:-1
+    }
+}
+
+final class PageRail:NSView {
+    var screenID=""
+    var state:WindowPage!
+    override func acceptsFirstMouse(for event:NSEvent?)->Bool {true}
+    var grab:CGFloat=0
+    var start:CGFloat=0
+    override func mouseDown(with event:NSEvent) {
+        let y=bounds.height-convert(event.locationInWindow,from:nil).y
+        let e=Engine.shared
+        guard e.renderers[screenID] != nil else {e.turn(screenID,y>bounds.midY ? 1:-1);return}
+        let h=(bounds.height-8)/CGFloat(state.ids.count)
+        let loc=(y-4)/h
+        e.renderers[screenID]?.draggingRail=true
+        start=state.position;grab=loc
+        if loc<start || loc>start+CGFloat(state.count) {
+            start=loc-CGFloat(state.count)/2;e.scrollTo(screenID,start)
+        }
+    }
+    override func mouseDragged(with event:NSEvent) {
+        let y=bounds.height-convert(event.locationInWindow,from:nil).y
+        let h=(bounds.height-8)/CGFloat(state.ids.count)
+        Engine.shared.scrollTo(screenID,start+(y-4)/h-grab,smoothing:0.016)
+    }
+    override func mouseUp(with event:NSEvent) {
+        Engine.shared.renderers[screenID]?.draggingRail=false
+    }
+    override func draw(_ dirtyRect:NSRect) {
+        NSColor.black.withAlphaComponent(0.48).setFill()
+        NSBezierPath(roundedRect:bounds,xRadius:5,yRadius:5).fill()
+        let h=(bounds.height-8)/CGFloat(state.ids.count)
+        NSColor.white.withAlphaComponent(0.95).setFill()
+        NSBezierPath(roundedRect:NSRect(x:2,y:bounds.height-4-(state.position+CGFloat(state.count))*h,width:bounds.width-4,height:CGFloat(state.count)*h),xRadius:3,yRadius:3).fill()
+    }
+}
+
+extension Engine {
+    func scrolling(_ s:String)->Bool {
+        let c=config(s)
+        guard c.tiles,c.scrollPanel == true,let display=screens.first(where:{$0.id==s}) ?? prefs.known[s] else{return false}
+        return c.usesRows(on:display.visible)
+    }
+    func scroll(_ event:NSEvent) {
+        guard enabled,drag==nil,!overlays.bar.interacting,let d=screens.first(where:{$0.visible.contains(pointer)}),
+              pages[d.id]?.overflow==true,zoom[d.id]==nil else{return}
+        let p=pointer
+        if renderers[d.id]?.busy==true {input(event,d.id);return}
+        if !viewers.isEmpty,let front=onscreen().first(where:{$0.2.contains(p)}),viewers.contains(front.0){return}
+        let edge=p.x>=d.visible.maxX-max(10,config(d.id).gap)
+        if let renderer=renderers[d.id],let doc=renderer.latest {
+            let inGap = !doc.slices.contains{doc.box($0).contains(p)}
+            let partial=doc.slices.contains{!doc.area.contains(doc.box($0)) && doc.box($0).contains(p)}
+            if edge || inGap || partial {input(event,d.id)}
+            else {renderer.refreshAfterInteraction(self)}
+            return
+        }
+        let gap=plans[d.id]?.seams.contains{!$0.horizontal && abs($0.pos-p.y)<=max(3,config(d.id).gap/2)} ?? false
+        guard edge || gap else{return}
+        let delta=scrollInput.step(event)
+        if delta != 0 {turn(d.id,delta)}
+    }
+    func turn(_ s:String,_ delta:Int) {
+        guard enabled,var page=pages[s],page.overflow else{return}
+        if renderers[s] != nil {
+            scrollTo(s,delta>0 ? floor(page.position)+1:ceil(page.position)-1)
+            return
+        }
+        let next=max(0,min(page.ids.count-page.count,page.first+delta))
+        guard next != page.first else{return}
+        page.first=next;page.position=CGFloat(next)
+        pages[s]=page
+        let id=delta>0 ? page.visible.last!:page.visible.first!
+        zoom[s]=nil;active=id
+        tile()
+        wins[id]?.raise()
+    }
+    func reveal(_ id:ID) {
+        guard let s=wins[id]?.screen,var page=pages[s],let i=page.ids.firstIndex(of:id) else{return}
+        if let renderer=renderers[s],let d=screens.first(where:{$0.id==s}) {
+            renderer.cancelMotion()
+            page.position=sheet(d,page).aligned(i);page.first=Int(floor(page.position));pages[s]=page
+            return
+        }
+        if i<page.first {page.first=i}
+        if i>=page.end {page.first=i-page.count+1}
+        pages[s]=page
+    }
+    func arrangePage(_ d:Monitor,_ ids:[ID]) {
+        let s=d.id,c=config(s)
+        guard scrolling(s),!ids.isEmpty else{discardSheet(s);restorePanel(s);pages[s]=nil;arrange(d,ids);return}
+        for id in Array(panelHidden.keys) where panelHidden[id]?.screen==s && !ids.contains(id) {restorePanelWindow(id)}
+        let previous=pages[s]
+        if previous?.ids != ids {
+            UserDefaults.standard.set(ids.map(identity),forKey:"rowOrder."+s)
+        }
+        var count=min(c.limit,ids.count)
+        let minimums=ids.map{size($0).height}
+        let area=c.area(d.visible)
+        while count>1 && rowHeights(minimums,count:count,area:area.height,gap:c.gap)==nil {count-=1}
+        let first=min(previous?.first ?? 0,ids.count-count)
+        var page=WindowPage(ids:ids,first:first,count:count)
+        page.heights=rowHeights(minimums,count:count,area:area.height,gap:c.gap) ?? [area.height]
+        if let previous,Set(previous.ids) != Set(ids),let anchor=previous.visible.first,let k=ids.firstIndex(of:anchor) {
+            page.first=min(k,ids.count-count)
+        }
+        page.position=CGFloat(page.first)
+        if c.continuous != false && canCapture && page.overflow && zoom[s]==nil {
+            if let previous,Set(previous.ids)==Set(ids),previous.count==count,previous.first==page.first {
+                page.position=previous.position
+            }
+            if previous?.ids != ids || previous?.count != count || previous?.heights != page.heights {discardSheet(s)}
+            pages[s]=page;continuousLayout(d,page);return
+        }
+        discardSheet(s);pages[s]=page
+        setPanelVisibility(ids,Set(page.visible))
+        arrange(d,page.visible)
+    }
+
+    func restorePanelWindow(_ id:ID) {
+        guard let w=panelHidden.removeValue(forKey:id) else{return}
+        set(w.el,"AXMinimized",kCFBooleanFalse)
+        w.rect=axRect(w.el) ?? w.rect
+        panelGrace[id]=Date().addingTimeInterval(0.85)
+    }
+
+    func restorePanel(_ screen:String?=nil) {
+        let ids=panelHidden.values.filter{screen==nil || $0.screen==screen}.map{$0.id}
+        for id in ids {restorePanelWindow(id)}
+    }
+
+    // Keep panel windows in their original sequence while WindowServer omits
+    // them from its visible list, including during Dock transitions.
+    func retainPanelWindows(_ found:inout [ID:Win]) {
+        for (id,w) in panelHidden {
+            guard !w.app.isTerminated,let minimized=get(w.el,"AXMinimized") as? Bool else {
+                panelHidden[id]=nil;continue
+            }
+            if !minimized && found[id] != nil {
+                panelHidden[id]=nil
+                reveal(id)
+            } else {found[id]=w}
+        }
+        panelGrace=panelGrace.filter{$0.value>Date()}
+        for id in panelGrace.keys where found[id]==nil {
+            if let w=wins[id],!w.app.isTerminated {found[id]=w}
+        }
+    }
+}
