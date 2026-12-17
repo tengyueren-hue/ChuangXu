@@ -2,6 +2,7 @@ import SwiftUI
 import ServiceManagement
 
 struct Panel:View {
+    private static let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? ""
     @ObservedObject var e=Engine.shared
     var displays:[Monitor] {e.screens+e.prefs.known.values.filter{d in !e.screens.contains{$0.id==d.id}}.sorted{$0.name<$1.name}}
     var d:Monitor {displays.first{$0.id==e.selected} ?? displays[0]}
@@ -162,7 +163,7 @@ struct Panel:View {
                     }
                 }
                 Divider()
-                HStack{Text("2.3").foregroundStyle(.secondary);Spacer();power}
+                HStack{Text(Self.version).foregroundStyle(.secondary);Spacer();power}
             }.padding(.horizontal,14).padding(.top,42).padding(.bottom,17).frame(width:208)
                 .background(.regularMaterial)
             Divider()
@@ -449,7 +450,7 @@ struct Panel:View {
             caption("辅助功能用于摆放窗口。连续滑动使用屏幕录制权限显示局部预览，预览仅保留在内存中。")
         }
         if !e.message.isEmpty {caption(e.message)}
-        caption("窗序 2.3 · macOS 窗口管理")
+        caption("窗序 \(Self.version) · macOS 窗口管理")
     }
     func access(_ title:String,_ ok:Bool,_ pane:String)->some View {
         HStack{

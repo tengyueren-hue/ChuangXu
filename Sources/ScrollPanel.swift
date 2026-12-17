@@ -150,13 +150,21 @@ extension Engine {
             if previous?.ids != ids || previous?.count != count || previous?.heights != page.heights {discardSheet(s)}
             pages[s]=page;continuousLayout(d,page);return
         }
-        discardSheet(s);pages[s]=page
+        discardSheet(s);restoreEdges(s);pages[s]=page
         setPanelVisibility(ids,Set(page.visible))
         arrange(d,page.visible)
     }
 
-    func restorePanelWindow(_ id:ID) {
+    func restorePanelWindow(_ id:ID,to target:CGRect?=nil) {
         guard let w=panelHidden.removeValue(forKey:id) else{return}
+        if let entry=edgeRows.removeValue(forKey:id) {
+            if trusted,let actual=axRect(w.el) {
+                w.rect=actual
+                if target != nil || EdgeParking.matches(actual,entry.parked) {w.move(target ?? entry.home)}
+                if let result=axRect(w.el),!EdgeParking.matches(result,entry.parked) {edgeJournal[id]=nil}
+            }
+            return
+        }
         set(w.el,"AXMinimized",kCFBooleanFalse)
         w.rect=axRect(w.el) ?? w.rect
         panelGrace[id]=Date().addingTimeInterval(0.85)
@@ -169,8 +177,19 @@ extension Engine {
 
     // Keep panel windows in their original sequence while WindowServer omits
     // them from its visible list, including during Dock transitions.
-    func retainPanelWindows(_ found:inout [ID:Win]) {
+    func retainPanelWindows(_ found:inout [ID:Win],visible:Set<ID>) {
         for (id,w) in panelHidden {
+            if let entry=edgeRows[id] {
+                // Parked windows are still ordinary windows in the system list.
+                // Do not mistake their presence for an explicit Dock restore.
+                if found[id]==nil {
+                    if visible.contains(id),!w.app.isTerminated,!w.app.isHidden,
+                       let frame=axRect(w.el),EdgeParking.matches(frame,entry.parked) {
+                        found[id]=w
+                    } else {restorePanelWindow(id)}
+                }
+                continue
+            }
             guard !w.app.isTerminated,let minimized=get(w.el,"AXMinimized") as? Bool else {
                 panelHidden[id]=nil;continue
             }

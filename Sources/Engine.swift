@@ -102,9 +102,9 @@ final class Engine:ObservableObject {
         let id=visibleRects.first(where:{$0.2.contains(point)})?.0 ?? 0
         guard candidate != id else{return}
         dwell?.cancel();candidate=id
-        guard wins[id] != nil,id != active else{return}
+        guard wins[id] != nil,panelHidden[id]==nil,id != active else{return}
         let work=DispatchWorkItem{[weak self] in
-            guard let self,self.enabled,self.prefs.hover,self.candidate==id,self.active != id,
+            guard let self,self.enabled,self.prefs.hover,self.candidate==id,self.active != id,self.panelHidden[id]==nil,
                   self.drag==nil,NSEvent.pressedMouseButtons==0,!self.overlays.bar.interacting,
                   !self.renderers.values.contains(where:{$0.busy}),
                   !NSApp.windows.contains(where:{$0.isVisible && ($0.level == .popUpMenu || ($0.title=="窗序设置" && $0.frame.contains(NSEvent.mouseLocation)))}),
@@ -125,6 +125,16 @@ final class Engine:ObservableObject {
         }
     }
     var panelHidden=[ID:Win]()
+    var edgeRows=[ID:EdgeParking]()
+    // Include unresolved restores, even after the live layout was discarded.
+    var edgeJournal=(UserDefaults.standard.data(forKey:"edgeRows").flatMap{
+        try? JSONDecoder().decode([ID:EdgeParking].self,from:$0)
+    } ?? [:]) {
+        didSet {
+            if edgeJournal.isEmpty {UserDefaults.standard.removeObject(forKey:"edgeRows")}
+            else {UserDefaults.standard.set(try? JSONEncoder().encode(edgeJournal),forKey:"edgeRows")}
+        }
+    }
     var panelGrace=[ID:Date]()
     let scrollInput=ScrollInput()
     var overlays=Decorations()
@@ -198,6 +208,7 @@ final class Engine:ObservableObject {
         }
     }
     func start(){
+        recoverEdges()
         scrollInput.install(self)
         other=conflict
         if trusted && !other && (UserDefaults.standard.bool(forKey:"auto") || UserDefaults.standard.bool(forKey:"pendingEnable")){enable()}
@@ -206,10 +217,15 @@ final class Engine:ObservableObject {
             guard let self,self.enabled,self.prefs.hover,self.drag==nil else{return}
             self.trackHover(event.cgEvent?.location ?? self.pointer)
         }
-        activationMonitor=NSWorkspace.shared.notificationCenter.addObserver(forName:NSWorkspace.didActivateApplicationNotification,object:nil,queue:.main){[weak self] _ in
+        activationMonitor=NSWorkspace.shared.notificationCenter.addObserver(forName:NSWorkspace.didActivateApplicationNotification,object:nil,queue:.main){[weak self] event in
             guard let self,self.enabled,self.drag==nil else{return}
+            let app=event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
             self.activation?.cancel()
-            let work=DispatchWorkItem{[weak self] in self?.syncWindows()}
+            let work=DispatchWorkItem{[weak self] in
+                guard let self,self.enabled else{return}
+                if let app,self.revealActivatedRow(app) {return}
+                self.syncWindows()
+            }
             self.activation=work
             DispatchQueue.main.asyncAfter(deadline:.now()+0.032,execute:work)
         }
@@ -284,6 +300,7 @@ final class Engine:ObservableObject {
         if trusted != ok {
             trusted=ok
             if ok {
+                recoverEdges()
                 message=""
                 if !running && UserDefaults.standard.bool(forKey:"pendingEnable"){enable();return}
             }
@@ -296,11 +313,13 @@ final class Engine:ObservableObject {
         if enabled && (!ok || running){pause();message="已暂停，检查权限或其他窗口管理器"}
         if Date()>nextCaptureCheck {
             nextCaptureCheck=Date().addingTimeInterval(2)
+            if edgeJournal.count>edgeRows.count {recoverEdges()}
             let allowed=CGPreflightScreenCaptureAccess()
             if allowed != canCapture {canCapture=allowed;layout.reset();stopSheets();last="refresh"}
         }
         let ds=Monitor.all()
         if ds.map({$0.id+NSStringFromRect($0.visible)}) != screens.map({$0.id+NSStringFromRect($0.visible)}) {
+            restoreEdges()
             for old in screens where !ds.contains(where:{$0.id==old.id}) {restorePanel(old.id);pages[old.id]=nil}
             layout.reset();stopSheets();screens=ds;for d in ds {prefs.known[d.id]=d};selected=ds.first?.id ?? "";last="";overlays.clear()
         }
@@ -314,6 +333,18 @@ final class Engine:ObservableObject {
         let list=onscreen()
         let prior=visibleRects
         visibleRects=list
+        for (id,_,rect) in list {
+            guard let entry=edgeRows[id],!EdgeParking.matches(rect,entry.parked),
+                  let w=panelHidden[id],let real=axRect(w.el),!EdgeParking.matches(real,entry.parked) else{continue}
+            // The application or the user moved the window back independently.
+            renderers[w.screen]?.constrained.insert(id)
+            edgeRows[id]=nil;edgeJournal[id]=nil;panelHidden[id]=nil;w.rect=real
+            if let d=nearest(real,screens) {w.screen=d.id}
+            if list.first?.0==id {reveal(id)}
+            last="edge-moved"
+        }
+        if !busy,drag==nil,let id=list.first?.0,id != prior.first?.0,edgeRows[id] != nil,
+           let app=panelHidden[id]?.app,revealActivatedRow(app) {return}
         if panelHidden.values.contains(where:{$0.app.isTerminated}) {last="reset"}
         if overlays.bar.interacting && drag==nil && NSEvent.pressedMouseButtons & 1 != 0 {return}
         if NSEvent.pressedMouseButtons & 1 != 0 && releasePoint==nil {
@@ -383,7 +414,7 @@ final class Engine:ObservableObject {
             viewers=previews
             pendingViewerCheck=delayed
             if !delayed.isEmpty {last="recheck"}
-            retainPanelWindows(&found)
+            retainPanelWindows(&found,visible:Set(list.map{$0.0}))
             // Dock transitions can temporarily hide the main AX window while
             // a sibling opens. Retry before dropping the existing slot.
             missingShellSince=missingShellSince.filter{wins[$0.key] != nil && found[$0.key]==nil}

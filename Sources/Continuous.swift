@@ -60,6 +60,7 @@ final class SheetRenderer:NSObject {
     var displayLink:CADisplayLink?
     weak var engine:Engine?
     var target:Sheet?
+    private var screenID=""
     var shownPosition:CGFloat=0
     var lastInput:CFTimeInterval=0
     var lastFrame:CFTimeInterval=0
@@ -95,11 +96,14 @@ final class SheetRenderer:NSObject {
     var lastCapture=Date.distantPast
     var capturing=false
     var ids=[ID]()
+    var constrained=Set<ID>()
     var disabled=false
     weak var rail:PageRail?
     var canvas:NSPanel?
+    private weak var retiringCanvas:NSPanel?
     var latest:Sheet?
     func clear(){
+        retiringCanvas?.orderOut(nil);retiringCanvas=nil
         panels.forEach{$0.orderOut(nil)}
         panels=[];layers=[:];canvas=nil;track=CALayer();settled=nil
     }
@@ -195,7 +199,7 @@ final class SheetRenderer:NSObject {
     // Render an entire gesture with one layer tree. Its images and row
     // dimensions stay fixed. Only the shared translation changes per frame.
     func begin(_ e:Engine,_ d:Monitor,_ doc:Sheet,from start:CGFloat) {
-        engine=e;target=doc
+        engine=e;target=doc;screenID=d.id
         lastInput=CACurrentMediaTime();focusAfterMotion=nil
         if moving {return}
         e.overlays.bar.clear()
@@ -216,6 +220,7 @@ final class SheetRenderer:NSObject {
             for i in doc.page.ids.indices {place(i,strip,panel,doc.area,e)}
             track.position=CGPoint(x:0,y:-doc.distance(start).rounded())
             panel.orderFrontRegardless()
+            retiringCanvas?.orderOut(nil);retiringCanvas=nil
             DispatchQueue.main.asyncAfter(deadline:.now()+0.04){old.forEach{$0.orderOut(nil)}}
         }
         CATransaction.commit()
@@ -251,12 +256,18 @@ final class SheetRenderer:NSObject {
         if waitingForAX {needsCommit=true;return}
         // Dock animations can block AX for several hundred milliseconds.
         // The main thread stays free for a new gesture throughout.
+        if let d=e.screens.first(where:{$0.id==screenID}) {
+            e.parkRows(doc,on:d)
+        }
         let visible=Set(doc.whole.map{doc.page.ids[$0]})
         let changes=doc.page.ids.compactMap { id -> (Win,Bool)? in
-            guard let w=e.wins[id],visible.contains(id)==(e.panelHidden[id] != nil) else{return nil}
+            guard e.edgeRows[id]==nil,let w=e.wins[id],visible.contains(id)==(e.panelHidden[id] != nil) else{return nil}
             return (w,!visible.contains(id))
         }
         guard !changes.isEmpty else{e.tile();return}
+        // A constrained window still needs the Dock. Keep its transition
+        // behind this screen's canvas, without intercepting the menu layer.
+        canvas?.level=NSWindow.Level(rawValue:Int(CGWindowLevelForKey(.dockWindow))+1)
         waitingForAX=true
         let token=generation
         DispatchQueue.global(qos:.userInitiated).async { [weak self] in
@@ -291,9 +302,13 @@ final class SheetRenderer:NSObject {
         let work=DispatchWorkItem{[weak self,weak e] in
             guard let self,let e,self.generation==token,!self.disabled else{return}
             let list=onscreen()
-            let ready=doc.whole.allSatisfy { k in
-                guard let r=list.first(where:{$0.0==doc.page.ids[k]})?.2 else{return false}
-                return closeEnough(r,doc.box(k))
+            let whole=Set(doc.whole)
+            let ready=doc.page.ids.indices.allSatisfy { k in
+                let id=doc.page.ids[k]
+                let frame=list.first(where:{$0.0==id})?.2
+                if whole.contains(k) {return frame.map{closeEnough($0,doc.box(k))} ?? false}
+                if let entry=e.edgeRows[id] {return frame.map{EdgeParking.matches($0,entry.parked)} ?? true}
+                return frame==nil
             }
             matches=ready ? matches+1:0
             if matches<2 && CACurrentMediaTime()-begin<0.75,let again=self.handoff {
@@ -328,6 +343,7 @@ final class SheetRenderer:NSObject {
         }
         CATransaction.commit()
         if let outgoing {
+            retiringCanvas=outgoing
             outgoing.ignoresMouseEvents=true
             NSAnimationContext.runAnimationGroup({ ctx in
                 ctx.duration=NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0:0.075;ctx.timingFunction=CAMediaTimingFunction(name:.easeInEaseOut)
@@ -375,6 +391,10 @@ extension Engine {
         }
         let whole=doc.whole
         let shown=Set(whole.map{page.ids[$0]})
+        if renderer.canvas==nil {parkRows(doc,on:d)}
+        for k in whole where edgeRows[page.ids[k]] != nil {
+            restorePanelWindow(page.ids[k],to:doc.box(k))
+        }
         setPanelVisibility(page.ids,shown)
         var plan=Plan(),rows=[[ID]]()
         for k in whole {
@@ -382,6 +402,12 @@ extension Engine {
             plan.boxes[rows.count]=box;rows.append([id]);wins[id]?.move(box)
         }
         groups[s]=rows;plans[s]=plan;actualStyle[s] = config(s).style
+        // Don't leave keyboard input pointed at a window we just parked.
+        if edgeRows[active] != nil,wins[active]?.screen==s,renderer.focusAfterMotion==nil,
+           let app=wins[active]?.app,app.isActive,focusedWindow(app)==active,let next=whole.first {
+            active=page.ids[next]
+            wins[active]?.raise()
+        }
         renderer.settle(self,d,doc)
         if !renderer.busy {renderer.sample(self,doc)}
     }

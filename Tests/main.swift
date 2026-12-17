@@ -3,6 +3,21 @@ import Cocoa
 setbuf(stdout,nil)
 let _=NSApplication.shared
 do {
+    func display(_ x:CGFloat,_ y:CGFloat=0)->Monitor {
+        let box=CGRect(x:x,y:y,width:1080,height:1920)
+        return Monitor(id:String(describing:x),name:"test",frame:box,visible:box)
+    }
+    let d=display(0),left=display(-1080),right=display(1080)
+    let size=CGSize(width:1060,height:600)
+    let r=EdgeParking.target(for:size,on:d,among:[left,d])!
+    precondition(r.minX==1079 && d.frame.intersection(r).width==1)
+    precondition(EdgeParking.target(for:size,on:d,among:[d,right])!.maxX==1)
+    precondition(EdgeParking.target(for:size,on:d,among:[left,d,right])==nil)
+    precondition(EdgeParking.target(for:size,on:d,among:[left,d,display(1080,2048)])==nil)
+    precondition(!EdgeParking.matches(r.offsetBy(dx:-1,dy:0),r))
+    print("Exterior edge selection and adjacent-screen exclusion passed")
+}
+do {
     var c=Config()
     let portrait=CGRect(x:1512,y:-1121,width:1080,height:1889)
     let landscape=CGRect(x:0,y:0,width:2048,height:1121)
@@ -139,6 +154,7 @@ for minimums:[CGFloat] in [[580,600,640,555],[640,600,580,555],[580,555,600,640]
 }
 print("404 constrained row positions passed")
 let e=Engine.shared
+e.recoverEdges()
 do {
     let initial=e.prefs
     e.prefs.keyOverrides=nil
@@ -178,7 +194,7 @@ let ws=discover(a,ids,ds)
 print("AX",AXIsProcessTrusted(),ids,ws.count)
 precondition(ws.count==4)
 let d=ds.first{$0.id==ws[0].screen}!
-e.prefs.screens[d.id]=Config()
+for display in ds {e.prefs.screens[display.id]=Config()}
 e.enabled=true;e.order=ws.map{$0.id};e.wins=Dictionary(uniqueKeysWithValues:ws.map{($0.id,$0)})
 for style in Style.allCases {
     e.change(d.id){$0.style=style;$0.limit=4}
@@ -283,10 +299,18 @@ e.change(d.id){$0=Config();$0.style = .rows;$0.limit=2;$0.scrollPanel=true;$0.co
 for first in [0,1,2,1,0] {
     let delta=first-e.pages[d.id]!.first
     if delta != 0 {e.turn(d.id,delta)}
-    Thread.sleep(forTimeInterval:0.55)
+    // Dock duration varies with load and the system's animation settings.
     let expected=Set(e.order[first..<(first+2)])
-    let visible=Set(onscreen().map{$0.0}).intersection(ids)
-    precondition(visible==expected && e.panelHidden.count==2)
+    let deadline=Date().addingTimeInterval(2)
+    var visible=Set<ID>()
+    var ready=false
+    repeat {
+        Thread.sleep(forTimeInterval:0.05)
+        let frames=onscreen().filter{ids.contains($0.0)}
+        visible=Set(frames.map{$0.0})
+        ready=visible==expected && frames.allSatisfy{closeEnough($0.2,e.wins[$0.0]!.rect)}
+    } while !ready && Date()<deadline
+    precondition(ready && e.panelHidden.count==2,"visible=\(visible), expected=\(expected), hidden=\(e.panelHidden.keys)")
     print("viewport",first,visible)
 }
 e.change(d.id){$0.autoTile=false}
@@ -300,6 +324,14 @@ if e.canCapture {
     func waitFor(_ duration:Double){RunLoop.main.run(until:Date().addingTimeInterval(duration))}
     e.change(d.id){$0.continuous=true}
     waitFor(0.8)
+    // Reproduce an interrupted minimization. The pending handoff must not
+    // trust a cached hidden marker when the native window is visible again.
+    let restored=e.order[3]
+    if e.edgeRows[restored]==nil {
+        set(e.wins[restored]!.el,"AXMinimized",kCFBooleanFalse)
+        waitFor(0.55)
+        precondition(e.panelHidden[restored] != nil && get(e.wins[restored]!.el,"AXMinimized") as? Bool==false)
+    }
     let renderer=e.renderers[d.id]!
     let rail=renderer.rail!
     func verify(_ offset:CGFloat,_ index:Int){
@@ -308,7 +340,16 @@ if e.canCapture {
         precondition(!renderer.busy && renderer.canvas==nil && renderer.rail === rail)
         precondition(e.pages[d.id]!.position==offset && e.active==e.order[index])
         let expected=Set(e.order[Int(offset)..<(Int(offset)+2)])
-        precondition(Set(onscreen().map{$0.0}).intersection(ids)==expected)
+        let native=onscreen().filter{ids.contains($0.0)}
+        let visible=Set(native.filter{$0.2.intersection(d.frame).width>1}.map{$0.0})
+        precondition(visible==expected && Set(e.panelHidden.keys)==ids.subtracting(expected),
+                     "offset=\(offset), expected=\(expected), hidden=\(e.panelHidden.keys), native=\(native)")
+        for (id,entry) in e.edgeRows {
+            precondition(!expected.contains(id))
+            precondition(get(e.wins[id]!.el,"AXMinimized") as? Bool==false)
+            precondition(EdgeParking.matches(axRect(e.wins[id]!.el)!,entry.parked))
+            precondition(ds.allSatisfy{$0.id==d.id || !$0.frame.intersects(entry.parked)})
+        }
     }
     e.focus(e.order[3]);waitFor(0.07)
     e.focus(e.order[0]);verify(0,0)
@@ -317,6 +358,55 @@ if e.canCapture {
     e.scrollTo(d.id,0.35);waitFor(0.06)
     e.focus(e.order[0]);verify(0,0)
     print("Continuous reversal, handoff, rail identity and focus passed")
+    if let outer=ds.first(where:{$0.frame.height>$0.frame.width && $0.frame.maxX==ds.map{$0.frame.maxX}.max()}) {
+        e.change(d.id){$0.autoTile=false}
+        precondition(e.edgeRows.isEmpty)
+        for w in ws {w.screen=outer.id}
+        e.change(outer.id){$0=Config();$0.style = .rows;$0.limit=3;$0.scrollPanel=true;$0.continuous=true}
+        waitFor(0.65)
+        let sheet=e.renderers[outer.id]!
+        func stopAt(_ offset:CGFloat,_ count:Int){
+            e.scrollTo(outer.id,offset)
+            let limit=Date().addingTimeInterval(3)
+            while sheet.busy && Date()<limit {
+                waitFor(0.016)
+                precondition(!sheet.waitingForAX)
+            }
+            precondition(!sheet.busy && sheet.canvas==nil && e.pages[outer.id]?.position==offset)
+            precondition(e.edgeRows.count==count && e.panelHidden.count==count)
+            for w in ws {
+                precondition(get(w.el,"AXMinimized") as? Bool==false)
+                let frame=axRect(w.el)!
+                if let entry=e.edgeRows[w.id] {
+                    precondition(EdgeParking.matches(frame,entry.parked))
+                } else {
+                    let i=e.order.firstIndex(of:w.id)!
+                    precondition(closeEnough(frame,sheet.latest!.box(i)))
+                }
+            }
+        }
+        stopAt(0,1);stopAt(0.5,2);stopAt(1,1);stopAt(0,1)
+        var rediscovered=e.wins
+        let parkedID=e.edgeRows.keys.first!
+        rediscovered[parkedID]=nil
+        e.retainPanelWindows(&rediscovered,visible:ids)
+        precondition(rediscovered[parkedID] != nil)
+        precondition(e.edgeRows.count==1 && e.pages[outer.id]?.position==0)
+        e.change(outer.id){$0.autoTile=false}
+        precondition(e.panelHidden.isEmpty && e.edgeRows.isEmpty && UserDefaults.standard.data(forKey:"edgeRows")==nil)
+        for w in ws {precondition(outer.visible.contains(axRect(w.el)!))}
+        e.change(outer.id){$0.autoTile=true}
+        precondition(e.edgeRows.count==1)
+        let saved=e.edgeRows.first!
+        e.trusted=false
+        e.change(outer.id){$0.autoTile=false}
+        precondition(e.edgeRows.isEmpty && e.edgeJournal.count==1)
+        e.trusted=true
+        e.recoverEdges()
+        precondition(e.edgeJournal.isEmpty && closeEnough(axRect(e.wins[saved.key]!.el)!,saved.value.home))
+        e.change(outer.id){$0.autoTile=true}
+        print("Portrait 4-window continuous scrolling, partial rows and disable/restore without Dock passed")
+    }
 } else {print("SKIP continuous native test: capture unavailable")}
 e.pause(true)
 precondition(e.layout.revisions.isEmpty && e.overlays.panels.isEmpty && e.renderers.isEmpty)
