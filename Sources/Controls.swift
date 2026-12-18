@@ -18,10 +18,10 @@ struct SectionCard<Content:View>:View {
 struct LayoutSymbol:View {
     var config:Config
     let number:Int
-    let vertical:Bool
+    let aspect:CGFloat
     var body:some View {
         Canvas{ctx,size in
-            let rect=CGRect(x:0,y:0,width:vertical ? 900:1600,height:vertical ? 1600:900)
+            let rect=CGRect(x:0,y:0,width:1000*aspect,height:1000)
             var c=config
             c.gap=0;c.top=0;c.bottom=0;c.left=0;c.right=0;c.limit=number;c.cuts=[:]
             let plan=layout(c,rect,Array(repeating:CGSize.zero,count:number))
@@ -37,14 +37,14 @@ struct ChoiceTile:View {
     let selected:Bool
     let config:Config
     let n:Int
-    let portrait:Bool
+    let aspect:CGFloat
     let small:Bool
     let action:()->Void
     @ViewState var hot=false
     var body:some View {
         Button(action:action){
             VStack(spacing:6){
-                LayoutSymbol(config:config,number:n,vertical:portrait)
+                LayoutSymbol(config:config,number:n,aspect:aspect)
                     .frame(width:small ? 31:51,height:small ? 21:34)
                 Text(name).font(small ? .caption:.callout).fontWeight(selected ? .semibold:.medium)
             }.foregroundStyle(selected ? Color.accentColor:Color.primary.opacity(0.74))

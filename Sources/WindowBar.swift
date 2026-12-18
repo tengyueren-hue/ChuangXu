@@ -11,12 +11,12 @@ struct MoveChoice {
 extension Engine {
     func destination(_ d:Monitor)->MoveChoice {
         let c=config(d.id),rows=groups[d.id] ?? []
-        let free=max(0,c.limit-rows.count)
+        let free=max(0,(pages[d.id]?.count ?? c.limit)-rows.count)
         let first=rows.first?.first
         let full=c.tiles && !scrolling(d.id) && free==0
         let subtitle:String,help:String
         if !c.tiles {subtitle="手动";help="移到该屏幕中央，保持自由摆放"}
-        else if scrolling(d.id) && free==0 {subtitle="滑动面板";help="加入这块屏幕的滑动面板"}
+        else if scrolling(d.id) && (free==0 || pages[d.id]?.overflow==true) {subtitle="滑动面板";help="加入这块屏幕的滑动面板"}
         else if full {
             subtitle="已满"
             if c.swap,let first {help="与"+(wins[first]?.name ?? "主窗口")+"交换位置"}

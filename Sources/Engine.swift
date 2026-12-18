@@ -125,7 +125,7 @@ final class Engine:ObservableObject {
             NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
         }
     }
-    // Manual heights belong to live window IDs, never to an app or a row number.
+    // Custom panel dimensions belong to live window IDs, never to an app or a row number.
     var rowSizes=[String:[ID:CGFloat]]()
     var requestedRow=[String:ID]()
     var resizing:ID?
@@ -344,6 +344,11 @@ final class Engine:ObservableObject {
         let ds=Monitor.all()
         if ds.map({$0.id+NSStringFromRect($0.frame)}) != screens.map({$0.id+NSStringFromRect($0.frame)}) {
             restoreEdges()
+            for d in ds {
+                if let old=prefs.known[d.id],config(d.id).horizontalPanel(on:old.visible) != config(d.id).horizontalPanel(on:d.visible) {
+                    rowSizes[d.id]=nil
+                }
+            }
             for old in screens where !ds.contains(where:{$0.id==old.id}) {restorePanel(old.id);pages[old.id]=nil}
             layout.reset();stopSheets();screens=ds;for d in ds {prefs.known[d.id]=d};selected=ds.first?.id ?? "";last="";overlays.clear()
         } else if ds.map(\.visible) != screens.map(\.visible) {
@@ -512,7 +517,9 @@ final class Engine:ObservableObject {
                     let reuse=Set(keys).isSubset(of:Set(saved))
                     let sorted=slots.map{order[$0]}.sorted{a,b in
                         if reuse {return (saved.firstIndex(of:identity(a)) ?? 0)<(saved.firstIndex(of:identity(b)) ?? 0)}
-                        return wins[a]!.rect.minY < wins[b]!.rect.minY
+                        let lhs=wins[a]!.rect,rhs=wins[b]!.rect
+                        if config(d.id).horizontalPanel(on:d.visible) {return lhs.minX<rhs.minX}
+                        return lhs.minY<rhs.minY
                     }
                     for (k,i) in slots.enumerated(){order[i]=sorted[k]}
                 }
@@ -587,34 +594,8 @@ final class Engine:ObservableObject {
     }
     func arrange(_ d:Monitor,_ ids:[ID]){
         let s=d.id,c=config(s)
-        var buckets=[[ID]](),extras=[ID]()
-        func fit(_ rows:[[ID]])->Placement? {
-            let mins=rows.map{g in g.map(size).reduce(CGSize.zero){CGSize(width:max($0.width,$1.width),height:max($0.height,$1.height))}}
-            return fitTiles(c,d.visible,mins)
-        }
-        // Solve all visible slots together. A pair of full-width rows may
-        // fail even though all three windows fit a primary + two side tiles.
-        var count=min(ids.count,c.limit)
-        while count>0 {
-            let rows=ids.prefix(count).map{[$0]}
-            if let match=fit(rows) {buckets=match.indices.map{rows[$0]};break}
-            count-=1
-        }
-        for i in ids.dropFirst(count) {
-            let expanded=buckets+[[i]]
-            if let match=fit(expanded) {buckets=match.indices.map{expanded[$0]};continue}
-            var placed=false
-            if c.stack {
-                var indices=Array(buckets.indices.reversed())
-                if !c.main,let k=indices.first(where:{groups[s]?[$0,safe:true]?.contains(i)==true}) ?? indices.first(where:{buckets[$0].contains(active)}) {indices.removeAll{$0==k};indices.insert(k,at:0)}
-                for k in indices {
-                    var test=buckets;test[k].append(i)
-                    if let match=fit(test) {buckets=match.indices.map{test[$0]};placed=true;break}
-                }
-            }
-            if !placed {extras.append(i)}
-        }
-        let match=fit(buckets)
+        let result=fixedTiling(c,d.visible,ids,sizes:Dictionary(uniqueKeysWithValues:ids.map{($0,size($0))}),previous:groups[s],active:active)
+        let buckets=result.groups,match=result.match,extras=result.extras
         groups[s]=buckets;actualStyle[s]=match?.style
         let p=match?.plan ?? Plan();plans[s]=p
         for (k,g) in buckets.enumerated(){

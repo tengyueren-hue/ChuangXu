@@ -8,8 +8,14 @@ extension Engine {
         guard enabled else{return}
         let s=current
         if !config(s).tiles && [11,12,13,14,22,26,27,28].contains(key) {return}
-        if (0...3).contains(key){change(s){$0.style=Style.allCases[key]};return}
-        if (4...8).contains(key){change(s){$0.limit=key-3};return}
+        if (0...3).contains(key) {
+            if let d=screens.first(where:{$0.id==s}) {selectStyle(Style.allCases[key],on:d)}
+            return
+        }
+        if (4...8).contains(key) {
+            if let d=screens.first(where:{$0.id==s}) {selectCount(key-3,on:d)}
+            return
+        }
         if key==20 {prefs.dim.toggle();tile();return}
         if key==14 || key==22 {
             let step=key==14 ? 1:-1
@@ -64,7 +70,9 @@ extension Engine {
         case 27,28:
             if continuousRows(s) {
                 var target=w.rect
-                target.size.height+=((key==27 ? 1:-1)*config(s).area(d.visible).height*0.05).rounded()
+                let area=config(s).area(d.visible),factor:CGFloat=key==27 ? 0.05:-0.05
+                if pages[s]?.horizontal==true {target.size.width+=(area.width*factor).rounded()}
+                else {target.size.height+=(area.height*factor).rounded()}
                 applyResize(w,from:w.rect,to:target,preview:false)
                 return
             }
@@ -117,7 +125,7 @@ extension Engine {
     }
     func load(_ name:String){
         guard let setup=prefs.saved[name] else{return}
-        self.layout.reset();stopSheets();restorePanel();pages.removeAll()
+        self.layout.reset();stopSheets();restorePanel();pages.removeAll();rowSizes.removeAll()
         var layout=setup.config
         // Loading a saved layout must not silently change the display switches.
         for s in Set(layout.keys).union(prefs.screens.keys) {

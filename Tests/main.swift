@@ -4,6 +4,10 @@ setbuf(stdout,nil)
 let _=NSApplication.shared
 testFixedResize()
 testRowTrack()
+testHorizontalSheet()
+testHorizontalResize()
+testPanelInput()
+testCapacity()
 do {
     var safari=SafariDiscovery()
     precondition(!safari.due(0))
@@ -451,6 +455,9 @@ if e.canCapture {
         e.change(outer.id){$0.autoTile=true}
         print("Portrait 4-window continuous scrolling, partial rows and disable/restore without Dock passed")
         testPortraitResize(e,outer)
+    }
+    if let wide=ds.first(where:{$0.visible.width>$0.visible.height && $0.visible.width>=1000}) {
+        testLandscapePanel(e,wide)
     }
 } else {print("SKIP continuous native test: capture unavailable")}
 e.pause(true)

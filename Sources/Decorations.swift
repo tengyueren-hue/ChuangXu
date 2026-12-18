@@ -1,4 +1,18 @@
 import Cocoa
+
+extension WindowPage {
+    func railFrame(in visible:CGRect,gap:CGFloat)->CGRect {
+        // Preserve a usable drag target even when window gaps are disabled.
+        let thickness=min(12,max(8,gap))
+        if horizontal {
+            let length=min(220,visible.width)
+            return CGRect(x:visible.midX-length/2,y:visible.maxY-thickness,width:length,height:thickness)
+        }
+        let length=min(220,visible.height)
+        return CGRect(x:visible.maxX-thickness,y:visible.midY-length/2,width:thickness,height:length)
+    }
+}
+
 final class Decorations:NSObject {
     enum Key:Hashable {
         case rail(String), backdrop(String), shade(ID), border(ID)
@@ -33,15 +47,14 @@ final class Decorations:NSObject {
         bar.update(e)
         for d in e.screens where e.config(d.id).tiles {
             if let page=e.pages[d.id],page.overflow,e.zoom[d.id]==nil {
-                let width=min(12,max(8,e.config(d.id).gap))
-                let rail=panel(.rail(d.id),CGRect(x:d.visible.maxX-width,y:d.visible.midY-110,width:width,height:220))
+                let rail=panel(.rail(d.id),page.railFrame(in:d.visible,gap:e.config(d.id).gap))
                 let view=rail.contentView as? PageRail ?? PageRail()
                 if rail.contentView !== view {
                     view.screenID=d.id;rail.contentView=view;rail.ignoresMouseEvents=false
                 }
                 if e.renderers[d.id]?.moving != true || view.state==nil {
                     view.state=page;view.needsDisplay=true
-                    view.toolTip="上滑查看后续窗口，下滑返回 · "+page.label
+                    view.toolTip=(page.horizontal ? "左右滑动查看窗口":"上滑查看后续窗口，下滑返回")+" · "+page.label
                 }
                 e.renderers[d.id]?.rail=view
                 if !rail.isVisible {rail.orderFrontRegardless()}

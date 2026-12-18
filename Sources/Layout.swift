@@ -15,6 +15,12 @@ struct Config:Codable,Equatable {
     var continuous:Bool?
     var cuts=[String:Double]()
     mutating func copyInsets(_ c:Config){top=c.top;bottom=c.bottom;left=c.left;right=c.right}
+    var supportsPanel:Bool {style == .columns || style == .rows}
+    func horizontalPanel(on screen:CGRect)->Bool {style == .columns && !usesRows(on:screen)}
+    func maxSlots(on screen:CGRect)->Int {
+        let r=area(screen)
+        return style == .side && (r.width/r.height>=2.1 || r.height>r.width) ? 5:4
+    }
     func usesRows(on screen:CGRect)->Bool {
         let r=area(screen)
         return style == .rows || (style == .columns && r.width<r.height)
@@ -75,7 +81,7 @@ indirect enum Tree {
 }
 func layout(_ c:Config,_ screen:CGRect,_ mins:[CGSize])->Plan? {
     let n=mins.count, r=c.area(screen)
-    guard n>0,n<=c.limit,n<=4 || (c.style == .side && (r.width/r.height>=2.1 || r.height>r.width) && n==5) else{return nil}
+    guard n>0,n<=c.limit,n<=c.maxSlots(on:screen) else{return nil}
     let t=Tree.make(c,r,n),s=t.minimum(mins,c.gap)
     guard s.width<=r.width,s.height<=r.height else{return nil}
     var p=Plan()
@@ -196,10 +202,15 @@ func fitTiles(_ config:Config,_ rect:CGRect,_ sizes:[CGSize])->Placement? {
 
 // Reuse the same row heights every N windows. Any N adjacent rows then
 // fill the viewport exactly, including the last N at the end of the sheet.
-func rowHeights(_ heights:[CGFloat], count:Int, area:CGFloat, gap:CGFloat)->[CGFloat]? {
-    guard count>0,heights.count>=count else{return nil}
+func slotFloors(_ heights:[CGFloat],count:Int)->[CGFloat] {
+    precondition(count>0)
     var floors=Array(repeating:CGFloat.zero,count:count)
     for (i,h) in heights.enumerated(){floors[i%count]=max(floors[i%count],ceil(h))}
+    return floors
+}
+func rowHeights(_ heights:[CGFloat], count:Int, area:CGFloat, gap:CGFloat)->[CGFloat]? {
+    guard count>0,heights.count>=count else{return nil}
+    let floors=slotFloors(heights,count:count)
     var remaining=area-CGFloat(count-1)*gap
     guard floors.reduce(0,+)<=remaining else{return nil}
     var result=floors
@@ -221,7 +232,9 @@ func rowHeights(_ heights:[CGFloat], count:Int, area:CGFloat, gap:CGFloat)->[CGF
 // Only a repeated, stable refusal to shrink a tile is evidence of a minimum.
 // A full-width or full-height frame may still be the old maximized window.
 func confirmedMinimum(_ floor:CGSize, target:CGRect, actual:CGRect, area:CGRect)->CGSize {
-    guard abs(actual.minX-target.minX)<3,abs(actual.minY-target.minY)<3 else{return floor}
+    // macOS can preserve the trailing edge when an app refuses to shrink.
+    guard abs(actual.minX-target.minX)<3 || abs(actual.maxX-target.maxX)<3,
+          abs(actual.minY-target.minY)<3 || abs(actual.maxY-target.maxY)<3 else{return floor}
     var result=floor
     if actual.width>target.width+2 && actual.width<area.width-1 {
         result.width=max(result.width,actual.width)

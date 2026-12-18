@@ -34,8 +34,7 @@ final class LayoutCoordinator {
         for s in Set(applied.keys).subtracting(live) {invalidate(s)}
         var byScreen=[String:[ID]]()
         for id in e.order {
-            guard let w=e.wins[id],e.config(w.screen).tiles,!e.ignored(w),
-                  !e.floating.contains(id),e.clean[w.screen]?.contains(id) ?? true else{continue}
+            guard let w=e.managedWindow(id) else{continue}
             byScreen[w.screen,default:[]].append(id)
         }
         var changed=[String:Int]()
@@ -77,7 +76,10 @@ final class LayoutCoordinator {
             DispatchQueue.main.asyncAfter(deadline:.now()+delay){[weak self,weak engine] in
                 guard let self,let engine,engine.enabled,engine.drag==nil,
                       NSEvent.pressedMouseButtons & 1 == 0 else{return}
-                let current=changed.keys.filter{self.revisions[$0]==changed[$0] && engine.renderers[$0]?.moving != true}
+                let current=changed.keys.filter {
+                    self.revisions[$0]==changed[$0] && engine.renderers[$0]?.moving != true
+                        && engine.renderers[$0]?.waitingForAX != true
+                }
                 guard !current.isEmpty else{return}
                 let frames=Dictionary(onscreen().map{($0.0,$0.2)},uniquingKeysWith:{a,_ in a})
                 var repaired=false,reflow=false
@@ -85,7 +87,7 @@ final class LayoutCoordinator {
                     guard let rows=engine.groups[s],let display=engine.screens.first(where:{$0.id==s}) else{continue}
                     for (k,row) in rows.enumerated() {
                         guard let target=engine.plans[s]?.boxes[k] else{continue}
-                        for id in row where engine.zoom[s] != id {
+                        for id in row where engine.zoom[s] != id && engine.panelHidden[id]==nil {
                             if delay==1.0 && !safari.contains(id) {continue}
                             if let rect=frames[id],closeEnough(rect,target){continue}
                             guard let w=engine.wins[id],w.screen==s,let actual=axRect(w.el),!closeEnough(actual,target) else{continue}

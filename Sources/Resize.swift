@@ -1,24 +1,39 @@
 import Cocoa
 
 extension WindowPage {
+    private func length(_ size:CGSize)->CGFloat {horizontal ? size.width:size.height}
+    private func start(_ rect:CGRect)->CGFloat {horizontal ? rect.minX:rect.minY}
+
     mutating func applyHeights(_ overrides:[ID:CGFloat],minimums:[CGFloat],area:CGRect,gap:CGFloat){
         guard ids.contains(where:{overrides[$0] != nil}) else{custom=nil;return}
-        var values=defaultHeights(in:area.height,gap:gap)
+        let span=length(area.size)
+        var values=defaultHeights(in:span,gap:gap)
         for i in ids.indices {
             if let requested=overrides[ids[i]] {
-                values[i]=min(area.height,max(ceil(minimums[i]),requested.rounded()))
+                values[i]=min(span,max(ceil(minimums[i]),requested.rounded()))
             }
         }
-        custom=RowTrack(heights:values,area:area.height,gap:gap)
+        custom=RowTrack(heights:values,area:span,gap:gap)
     }
 
-    // Keep the opposite edge of the dragged window still, including when
-    // dragging its top edge. Only scroll if necessary to keep it interactive.
+    // The leading edge is the left edge for columns and the top for rows.
+    // Only scroll as far as needed to keep the dragged window interactive.
     mutating func anchor(_ index:Int,top:CGFloat,area:CGRect) {
         guard let custom else{return}
-        let height=custom.starts[index+1]-custom.starts[index]-custom.gap
-        let y=min(max(0,(top-area.minY).rounded()),area.height-height)
-        seek(custom.position(at:custom.starts[index]-y))
+        let extent=custom.starts[index+1]-custom.starts[index]-custom.gap
+        let offset=min(max(0,(top-start(area)).rounded()),length(area.size)-extent)
+        seek(custom.position(at:custom.starts[index]-offset))
+    }
+
+    mutating func resize(_ index:Int,from old:CGRect,to frame:CGRect,minimums:[CGSize],
+                         area:CGRect,gap:CGFloat,sizes:inout [ID:CGFloat]){
+        let floors=minimums.map(length)
+        let requested=length(frame.size)
+        if abs(requested-length(old.size))>1 {
+            sizes[ids[index]]=min(length(area.size),max(ceil(floors[index]),requested.rounded()))
+        }
+        applyHeights(sizes,minimums:floors,area:area,gap:gap)
+        anchor(index,top:start(frame),area:area)
     }
 }
 
@@ -70,11 +85,7 @@ extension Engine {
         if continuousRows(s),var page=pages[s],let index=page.ids.firstIndex(of:w.id) {
             let area=c.area(d.visible)
             var sizes=rowSizes[s] ?? [:]
-            if abs(frame.height-old.height)>1 {
-                sizes[w.id]=min(area.height,max(size(w.id).height,frame.height.rounded()))
-            }
-            page.applyHeights(sizes,minimums:page.ids.map{size($0).height},area:area,gap:c.gap)
-            page.anchor(index,top:frame.minY,area:area)
+            page.resize(index,from:old,to:frame,minimums:page.ids.map(size),area:area,gap:c.gap,sizes:&sizes)
             if preview {
                 let doc=sheet(d,page)
                 for i in doc.whole where i != index {

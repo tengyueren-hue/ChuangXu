@@ -2,7 +2,7 @@ import Cocoa
 import ScreenCaptureKit
 
 // Prefix sums include a trailing gap on both the viewport and the document.
-// This makes the bottom stop exact, even if only one row has changed height.
+// This makes the trailing stop exact, even with individually resized windows.
 struct RowTrack:Equatable {
     let starts:[CGFloat],gap:CGFloat,span:CGFloat
     init(heights:[CGFloat],area:CGFloat,gap:CGFloat){
@@ -47,22 +47,47 @@ struct RowTrack:Equatable {
 
 struct Sheet {
     let area:CGRect
-    let page:WindowPage
+    private(set) var page:WindowPage
     let gap:CGFloat
     let track:RowTrack
     init(area:CGRect,page:WindowPage,gap:CGFloat){
         self.area=area;self.page=page;self.gap=gap
-        track=page.custom ?? RowTrack(heights:page.defaultHeights(in:area.height,gap:gap),area:area.height,gap:gap)
+        let length=page.horizontal ? area.width:area.height
+        track=page.custom ?? RowTrack(heights:page.defaultHeights(in:length,gap:gap),area:length,gap:gap)
+    }
+    // The entire strip and both end positions share the same prefix sums.
+    // Reuse them on every display-link frame, including fractional offsets.
+    func at(_ position:CGFloat)->Sheet {
+        var result=self
+        result.page.seek(position)
+        return result
+    }
+    var stripSize:CGSize {
+        page.horizontal ? CGSize(width:track.total,height:area.height):CGSize(width:area.width,height:track.total)
+    }
+    func translation(for offset:CGFloat)->CGPoint {
+        page.horizontal ? CGPoint(x:-offset,y:0):CGPoint(x:0,y:-offset)
     }
     var limit:CGFloat {track.limit}
     func distance(_ position:CGFloat)->CGFloat {track.distance(position)}
     func position(at offset:CGFloat)->CGFloat {track.position(at:offset)}
     func box(_ i:Int)->CGRect {
         let scroll=distance(page.position).rounded()
-        let top=track.starts[i].rounded(),bottom=track.starts[i+1].rounded()-gap
-        return CGRect(x:area.minX,y:area.minY+top-scroll,width:area.width,height:bottom-top)
+        let start=track.starts[i].rounded(),length=track.starts[i+1].rounded()-gap-start
+        if page.horizontal {return CGRect(x:area.minX+start-scroll,y:area.minY,width:length,height:area.height)}
+        return CGRect(x:area.minX,y:area.minY+start-scroll,width:area.width,height:length)
     }
-    var slices:[Int] {page.ids.indices.filter{box($0).intersection(area).height>0}}
+    // Give hidden windows a full-size home on their own display before parking.
+    func home(_ i:Int)->CGRect {
+        var r=box(i)
+        r.origin.x=max(area.minX,min(r.minX,area.maxX-r.width))
+        r.origin.y=max(area.minY,min(r.minY,area.maxY-r.height))
+        return r
+    }
+    var slices:[Int] {page.ids.indices.filter{!box($0).intersection(area).isEmpty}}
+    func acceptsScroll(at point:CGPoint)->Bool {
+        !whole.contains{box($0).contains(point)}
+    }
     var whole:[Int] {slices.filter{area.contains(box($0))}}
     func aligned(_ index:Int)->CGFloat {track.aligned(index,from:page.position)}
 }
@@ -87,6 +112,7 @@ final class SheetRenderer:NSObject {
     private var screenID=""
     var shownPosition:CGFloat=0
     var lastInput:CFTimeInterval=0
+    var scrollOrigin:CGPoint?
     var lastFrame:CFTimeInterval=0
     var smoothing:Double=0.035
     var waitingForRelease=false
@@ -145,7 +171,6 @@ final class SheetRenderer:NSObject {
         guard !wanted.isEmpty else{return}
         capturing=true;lastCapture=Date()
         let scale=NSScreen.screens.first{flip($0.visibleFrame)==sheet.area || flip($0.visibleFrame).contains(sheet.area)}?.backingScaleFactor ?? 1
-        let width=Int(min(2400,sheet.area.width*scale))
         Task { @MainActor [weak self] in
             guard let self else{return}
             defer{self.capturing=false}
@@ -157,8 +182,9 @@ final class SheetRenderer:NSObject {
                     guard self.ids.contains(id),engine.wins[id]?.app.processIdentifier==window.owningApplication?.processID else{continue}
                     let filter=SCContentFilter(desktopIndependentWindow:window)
                     let cfg=SCStreamConfiguration()
-                    guard let index=self.ids.firstIndex(of:id) else{continue}
-                    let height=Int(min(2400,sheet.box(index).height*scale))
+                    guard let index=sheet.page.ids.firstIndex(of:id) else{continue}
+                    let box=sheet.box(index)
+                    let width=Int(min(2400,box.width*scale)),height=Int(min(2400,box.height*scale))
                     let factor=min(CGFloat(filter.pointPixelScale),max(CGFloat(width)/max(1,filter.contentRect.width),CGFloat(height)/max(1,filter.contentRect.height)))
                     cfg.width=max(1,Int(filter.contentRect.width*factor))
                     cfg.height=max(1,Int(filter.contentRect.height*factor))
@@ -222,7 +248,7 @@ final class SheetRenderer:NSObject {
         }
         layer.frame=CGRect(x:b.minX-rect.minX,y:b.minY-rect.minY,width:b.width,height:b.height)
     }
-    // Render an entire gesture with one layer tree. Its images and row
+    // Render an entire gesture with one layer tree. Its images and window
     // dimensions stay fixed. Only the shared translation changes per frame.
     func begin(_ e:Engine,_ d:Monitor,_ doc:Sheet,from start:CGFloat) {
         engine=e;target=doc;screenID=d.id
@@ -236,15 +262,14 @@ final class SheetRenderer:NSObject {
         if canvas==nil {
             let old=panels
             panels=[];layers=[:];settled=nil
-            var base=doc.page;base.position=0
-            let strip=Sheet(area:doc.area,page:base,gap:doc.gap)
+            let strip=doc.at(0)
             let panel=surface(doc.area,d.id,doc)
             canvas=panel
             track=CALayer();track.anchorPoint = .zero
-            track.bounds=CGRect(x:0,y:0,width:doc.area.width,height:doc.distance(CGFloat(doc.page.ids.count)))
+            track.bounds=CGRect(origin:.zero,size:doc.stripSize)
             panel.contentView?.layer?.addSublayer(track)
             for i in doc.page.ids.indices {place(i,strip,panel,doc.area,e)}
-            track.position=CGPoint(x:0,y:-doc.distance(start).rounded())
+            track.position=doc.translation(for:doc.distance(start).rounded())
             panel.orderFrontRegardless()
             retiringCanvas?.orderOut(nil);retiringCanvas=nil
             DispatchQueue.main.asyncAfter(deadline:.now()+0.04){old.forEach{$0.orderOut(nil)}}
@@ -263,12 +288,12 @@ final class SheetRenderer:NSObject {
             let goal=doc.distance(doc.page.position)
             let remaining=(goal-doc.distance(shownPosition))*exp(-dt/smoothing)
             shownPosition=abs(remaining)<0.5 ? doc.page.position:doc.position(at:goal-remaining)
-            var page=doc.page;page.seek(shownPosition)
-            latest=Sheet(area:doc.area,page:page,gap:doc.gap)
+            let frame=doc.at(shownPosition)
+            latest=frame
             CATransaction.begin();CATransaction.setDisableActions(true)
-            track.position=CGPoint(x:0,y:shownPosition==doc.page.position ? -goal.rounded():remaining-goal)
+            track.position=doc.translation(for:shownPosition==doc.page.position ? goal.rounded():goal-remaining)
             CATransaction.commit()
-            rail?.state=page;rail?.needsDisplay=true
+            rail?.state=frame.page;rail?.needsDisplay=true
         }
         let idle=now-lastInput
         if shownPosition==doc.page.position && idle>0.115 && (!waitingForRelease || idle>1.5) && !draggingRail {
@@ -357,6 +382,7 @@ final class SheetRenderer:NSObject {
         // Resize an existing clipping panel in place as the edge moves.
         // Parked rows stay previews until the pointer is released.
         if canvas==nil,panels.count==slices.count,let old=settled,old.page.ids==doc.page.ids,
+           old.page.horizontal==doc.page.horizontal,
            slices.allSatisfy({layers[doc.page.ids[$0]] != nil}) {
             settled=doc
             CATransaction.begin();CATransaction.setDisableActions(true)
@@ -416,19 +442,31 @@ extension Engine {
         renderer.smoothing=NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.001:smoothing
         renderer.begin(self,d,doc,from:previous)
     }
+    // Pre-position only when rebuilding, never while swiping. A newly added
+    // window may reject its proposed size even if it is about to be parked.
+    // Verify that rejection before hiding it so it contributes to capacity.
+    func prepareSheet(_ doc:Sheet,measure:Bool)->Bool {
+        var learned=false
+        for (index,id) in doc.page.ids.enumerated() where panelHidden[id]==nil {
+            guard let w=wins[id] else{continue}
+            let target=doc.home(index)
+            w.move(target)
+            guard measure,!closeEnough(w.rect,target) else{continue}
+            let old=size(id),first=w.rect
+            let floor=confirmedMinimum(old,target:target,actual:first,area:doc.area)
+            guard floor != old else{continue}
+            w.move(target)
+            guard closeEnough(first,w.rect),let actual=axRect(w.el),closeEnough(first,actual) else{continue}
+            sessionMin[id]=(w.screen,doc.area.size,floor)
+            learned=true
+        }
+        return learned
+    }
     func continuousLayout(_ d:Monitor,_ page:WindowPage) {
         let s=d.id,doc=sheet(d,page)
         let renderer=renderers[s] ?? SheetRenderer()
         renderers[s]=renderer
         if renderer.moving || renderer.waitingForAX {return}
-        if renderer.ids != page.ids {
-            for (idx,id) in page.ids.enumerated() where panelHidden[id]==nil {
-                guard let w=wins[id] else{continue}
-                let row=doc.box(idx)
-                let y=max(doc.area.minY,min(row.minY,doc.area.maxY-row.height))
-                w.move(CGRect(x:row.minX,y:y,width:row.width,height:row.height))
-            }
-        }
         let whole=doc.whole
         let shown=Set(whole.map{page.ids[$0]})
         if renderer.canvas==nil {parkRows(doc,on:d)}
@@ -453,19 +491,17 @@ extension Engine {
     }
     func input(_ event:NSEvent,_ s:String) {
         if renderers[s] != nil,let page=pages[s],let d=screens.first(where:{$0.id==s}) {
-            let delta=event.scrollingDeltaY
+            let delta=scrollInput.motion(event,horizontal:page.horizontal,on:s)
             if let renderer=renderers[s] {
                 renderer.waitingForRelease=event.phase.contains(.began) || event.phase.contains(.changed)
                 if renderer.moving {renderer.lastInput=CACurrentMediaTime()}
             }
-            guard abs(delta)>abs(event.scrollingDeltaX) else{return}
-            let raw=event.cgEvent?.getIntegerValueField(.scrollWheelEventDeltaAxis1) ?? 0
-            let lines=raw==0 ? delta:CGFloat(raw)
-            let pixels=event.hasPreciseScrollingDeltas ? delta:max(-240,min(240,lines*52))
+            guard delta != 0 else{return}
+            let pixels=event.hasPreciseScrollingDeltas ? delta:max(-240,min(240,delta*52))
             let doc=sheet(d,page)
             scrollTo(s,doc.position(at:doc.distance(page.position)-pixels),smoothing:event.hasPreciseScrollingDeltas ? 0.014:0.038)
         } else {
-            let delta=scrollInput.step(event)
+            let delta=scrollInput.step(event,horizontal:pages[s]?.horizontal==true,on:s)
             if delta != 0 {turn(s,delta)}
         }
     }

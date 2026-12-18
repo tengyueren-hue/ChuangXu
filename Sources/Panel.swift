@@ -9,7 +9,12 @@ struct Panel:View {
     var c:Config {e.config(d.id)}
     var live:Bool {e.screens.contains{$0.id==d.id}}
     var rows:[[ID]] {e.groups[d.id] ?? []}
-    var maxCount:Int {c.style == .side && (d.visible.width/d.visible.height>=2.1 || d.visible.height>d.visible.width) ? 5:4}
+    var aspect:CGFloat {
+        let area=c.area(d.visible)
+        return area.width/max(1,area.height)
+    }
+    var horizontal:Bool {c.horizontalPanel(on:d.visible)}
+    var panelEnabled:Bool {c.supportsPanel && c.scrollPanel==true}
     func binding<T>(_ k:WritableKeyPath<Config,T>)->Binding<T>{
         Binding(get:{c[keyPath:k]},set:{v in e.change(d.id){$0[keyPath:k]=v}})
     }
@@ -30,7 +35,7 @@ struct Panel:View {
     @ViewState var filter=""
 
     static let sections:[(String,String,Color,String)]=[
-        ("布局","rectangle.split.2x2.fill",.blue,"分栏 分行 网格 侧栏 间距 比例 屏幕 滑动 自动平铺 连续滚动 行高 恢复布局"),
+        ("布局","rectangle.split.2x2.fill",.blue,"分栏 分行 网格 侧栏 间距 比例 屏幕 滑动面板 横向滑动 纵向滑动 自动平铺 连续滚动 平滑 行高 栏宽 恢复布局"),
         ("窗口总览","macwindow.on.rectangle",.indigo,"窗口 工作区 切换 排列 堆叠"),
         ("通用","gearshape.fill",.gray,"启动 外观 主题 权限 录屏 登录"),
         ("快捷键","keyboard.fill",.purple,"键盘 改键 速查"),
@@ -98,7 +103,8 @@ struct Panel:View {
         }.buttonStyle(.plain)
     }
     var quick:some View {
-        VStack(spacing:11){
+        let cap=e.capacity(d)
+        return VStack(spacing:11){
             HStack(spacing:9){
                 Image(nsImage:NSApp.applicationIconImage).resizable().frame(width:37,height:37)
                 VStack(alignment:.leading,spacing:1){Text("窗序").font(.headline);Text(status).font(.caption).foregroundStyle(.secondary)}
@@ -109,15 +115,16 @@ struct Panel:View {
                 VStack(alignment:.leading,spacing:11){
                     displayRow
                     if !c.tiles {caption("本屏手动摆放，开启后按以下布局排列。")}
-                    preview
+                    layoutPreview(cap)
                     HStack{
-                        Text(c.style.rawValue).font(.headline)
-                        caption(previewLabel)
+                        Text(cap.style.rawValue).font(.headline)
+                        caption(previewLabel(cap))
                         Spacer(minLength:4)
                         restoreLayout
                     }
-                    styles
-                    counts
+                    styles(cap)
+                    counts(cap)
+                    panelControls
                     HStack(spacing:6){
                         quickAction("重排","arrow.clockwise"){e.action(9)}.disabled(!e.enabled || !c.tiles)
                             .help("保留手动调整的比例，重排所有已开启自动平铺的屏幕。")
@@ -134,12 +141,8 @@ struct Panel:View {
                             }))
                         }
                     }
-                    if let page=e.pages[d.id],page.overflow {pager(page)}
                     if !e.enabled {
                         HStack{Text("窗口间距");spacing(\.gap,32);Text("\(Int(c.gap)) pt").monospacedDigit()}
-                        if c.usesRows(on:d.visible) {
-                            Toggle("滑动面板",isOn:Binding(get:{c.scrollPanel==true},set:{v in e.change(d.id){$0.scrollPanel=v}}))
-                        }
                     }
                     Divider()
                     link(1);link(9);link(3)
@@ -213,62 +216,132 @@ struct Panel:View {
             }.background(Color(nsColor:.windowBackgroundColor))
         }.frame(minWidth:756,minHeight:570).ignoresSafeArea()
     }
-    var previewLabel:String {
+    func previewLabel(_ cap:LayoutCapacity)->String {
         if !live {return "离线预设"}
-        if let page=e.pages[d.id],page.overflow {return "滑动面板 · "+page.label}
-        if !e.enabled || !c.tiles || rows.isEmpty {return "布局预览 · 最多 \(c.limit) 个窗口"}
+        if let page=e.pages[d.id],page.overflow {return layoutSummary(cap)+" · "+page.label}
+        if !e.enabled || !c.tiles || rows.isEmpty {
+            return cap.selected.map{"布局预览 · \($0) "+cap.unit} ?? "布局预览"
+        }
         return "\(rows.count) 个区块 · \(rows.flatMap{$0}.count) 个窗口"
     }
-    var styles:some View {
+    func layoutSummary(_ cap:LayoutCapacity)->String {
+        guard e.enabled && c.tiles else{return "预览"}
+        if let page=e.pages[d.id] {
+            if page.customized {return page.horizontal ? "自定义栏宽":"自定义行高"}
+            return "每屏 \(page.count) "+cap.unit
+        }
+        return rows.isEmpty ? "预览":cap.style.rawValue+" · \(rows.count) 个区块"
+    }
+    func styles(_ cap:LayoutCapacity)->some View {
         HStack(spacing:7){
             ForEach(Style.allCases,id:\.self){style in
                 let v=withStyle(style)
-                ChoiceTile(name:style.rawValue,selected:c.style==style,config:v,n:style == .side ? 4:3,portrait:style != .columns && d.visible.height>d.visible.width,small:!detail){
-                    e.change(d.id){$0.style=style;$0.limit=min($0.limit,v.style == .side ? 5:4)}
+                ChoiceTile(name:style.rawValue,selected:cap.style==style,config:v,n:style == .grid ? 4:3,aspect:aspect,small:!detail){
+                    e.selectStyle(style,on:d)
                 }
             }
         }
     }
     func withStyle(_ style:Style)->Config {var v=c;v.style=style;return v}
-    var counts:some View {
+    @ViewBuilder func counts(_ cap:LayoutCapacity)->some View {
+        if cap.style != c.style {caption("可切换的"+c.style.rawValue+"数量")}
         HStack(spacing:7){
-            ForEach(1...maxCount,id:\.self){i in
-                let possible=layout(ConfigForLimit(i),d.visible,Array(repeating:CGSize(width:440,height:300),count:i)) != nil
-                ChoiceTile(name:"\(i) 个",selected:c.limit==i,config:c,n:i,portrait:d.visible.height>d.visible.width,small:!detail){
-                    e.change(d.id){$0.limit=i}
-                }.disabled(!possible).opacity(possible ? 1:0.4)
+            ForEach(1...c.maxSlots(on:d.visible),id:\.self){i in
+                let possible=cap.available.contains(i)
+                let reason=cap.reason(i)
+                ChoiceTile(name:"\(i) "+cap.unit,selected:possible && cap.selected==i,config:c,n:i,aspect:aspect,small:!detail){
+                    e.selectCount(i,on:d)
+                }.disabled(!possible).opacity(possible ? 1:0.42)
+                    .help(reason ?? "选择 \(i) "+cap.unit)
+                    .accessibilityHint(reason ?? "")
             }
+        }
+        if let text=cap.notice {
+            HStack(alignment:.firstTextBaseline,spacing:6){
+                Image(systemName:"info.circle.fill").foregroundStyle(cap.selected==c.limit ? Color.secondary:Color.orange)
+                Text(text).fixedSize(horizontal:false,vertical:true)
+            }.font(.caption).accessibilityElement(children:.combine)
         }
     }
     func pager(_ page:WindowPage)->some View {
         HStack {
-            Button("上一行"){e.turn(d.id,-1)}.disabled(page.position<=0)
+            Button(page.horizontal ? "上一栏":"上一行"){e.turn(d.id,-1)}.disabled(page.position<=0)
             Spacer();Text(page.label).monospacedDigit();Spacer()
-            Button("下一行"){e.turn(d.id,1)}.disabled(page.position>=page.maxPosition)
+            Button(page.horizontal ? "下一栏":"下一行"){e.turn(d.id,1)}.disabled(page.position>=page.maxPosition)
         }
     }
-    func sample(_ count:Int)->Plan? {
-        layout(c,d.visible,Array(repeating:CGSize(width:440,height:300),count:count))
+    var scrollHint:String {
+        horizontal
+            ? "在栏间或底部滑条处，上下拨动滚轮或左右滑动触控板。"
+            : "在行间或右侧滑条上下滚动。"
     }
-    var preview:some View {
-        let n=(1...min(c.limit,maxCount)).last{sample($0) != nil} ?? 1
-        let plan=e.enabled && live && !rows.isEmpty ? e.plans[d.id]:sample(n)
+    @ViewBuilder var panelControls:some View {
+        if c.supportsPanel {
+            HStack {
+                Toggle(isOn:Binding(get:{c.scrollPanel==true},set:{v in e.change(d.id){$0.scrollPanel=v}})){
+                    Label(horizontal ? "横向滑动":"纵向滑动",systemImage:horizontal ? "arrow.left.arrow.right":"arrow.up.arrow.down")
+                }.help("仅对「"+d.name+"」开启滑动面板。"+scrollHint)
+                Spacer()
+                Toggle("连续滚动",isOn:Binding(get:{panelEnabled && c.continuous != false},set:{v in e.change(d.id){$0.continuous=v}}))
+                    .disabled(!panelEnabled)
+                    .help(horizontal ? "打开可平滑滚动，关闭后按整栏切换。":"打开可平滑滚动，关闭后按整行切换。")
+            }
+            if panelEnabled {
+                if c.continuous != false && !e.canCapture {
+                    HStack {
+                        caption(horizontal ? "未授权录屏，暂按整栏切换。":"未授权录屏，暂按整行切换。")
+                        Spacer()
+                        Button("授权窗口预览"){e.requestPreview()}.buttonStyle(.borderedProminent)
+                    }
+                    if detail {caption("连续滚动需要屏幕录制权限来显示窗口局部。画面仅保存在内存中。")}
+                }
+                caption(scrollHint)
+                if detail {
+                    if c.continuous != false && e.canCapture {
+                        caption("可停在任意位置。点按部分露出的窗口即可完整显示。")
+                    } else if c.continuous == false {
+                        caption((horizontal ? "每次切换一栏":"每次切换一行")+"，屏幕外的窗口会暂时最小化。")
+                    }
+                }
+                if let page=e.pages[d.id],page.overflow {pager(page)}
+            }
+        }
+    }
+    func sample(_ cap:LayoutCapacity)->Plan? {
+        var config=withStyle(cap.style)
+        guard let n=cap.selected ?? cap.available.filter({$0<=c.limit}).max() else{return nil}
+        config.limit=n
+        return layout(config,d.visible,Array(repeating:.zero,count:n))
+    }
+    var preview:some View {layoutPreview(e.capacity(d))}
+    func layoutPreview(_ cap:LayoutCapacity)->some View {
+        let blocks:[(CGRect,[ID])]
+        if let doc=e.renderers[d.id]?.latest,doc.page.overflow {
+            // Include clipped previews even when no whole native tile is visible.
+            blocks=doc.slices.map{(doc.box($0).intersection(doc.area),[doc.page.ids[$0]])}
+        } else {
+            let plan=e.enabled && live && !rows.isEmpty ? e.plans[d.id]:sample(cap)
+            blocks=(0..<(plan?.boxes.count ?? 0)).compactMap{k in
+                plan?.boxes[k].map{($0,rows[k,safe:true] ?? [])}
+            }
+        }
         let r=d.visible,scale=min((detail ? 385:294)/r.width,(detail ? 186:138)/r.height)
         return ZStack {
             RoundedRectangle(cornerRadius:13).fill(Color.primary.opacity(0.045))
             ZStack(alignment:.topLeading){
                 RoundedRectangle(cornerRadius:7).fill(Color.primary.opacity(0.09))
-                ForEach(0..<(plan?.boxes.count ?? 0),id:\.self){k in
-                    if let b=plan?.boxes[k] {
-                        block(k,b,scale)
-                            .offset(x:(b.minX-r.minX)*scale+1,y:(b.minY-r.minY)*scale+1)
-                    }
+                ForEach(blocks.indices,id:\.self){k in
+                    let (box,group)=blocks[k]
+                    block(k,box,scale,group)
+                        .offset(x:(box.minX-r.minX)*scale+1,y:(box.minY-r.minY)*scale+1)
                 }
             }.frame(width:r.width*scale,height:r.height*scale)
         }.frame(height:detail ? 212:158)
+        .overlay {
+            if !detail,e.pages[d.id]?.overflow==true {SwipeSurface(display:d.id,wheelOnly:true)}
+        }
     }
-    func block(_ k:Int,_ b:CGRect,_ scale:CGFloat)->some View {
-        let g=rows[k,safe:true] ?? []
+    func block(_ k:Int,_ b:CGRect,_ scale:CGFloat,_ g:[ID])->some View {
         let w=e.enabled ? g.first.flatMap{e.wins[$0]}:nil
         let app=w?.app ?? e.samplesByScreen[d.id]?[k,safe:true]
         let label=app?.localizedName ?? (k==0 ? "主窗口":"窗口 "+String(k+1))
@@ -285,7 +358,7 @@ struct Panel:View {
                 if let icon=app?.icon,height>36,width>30 {
                     Image(nsImage:icon).resizable().frame(width:height>58 ? 28:18,height:height>58 ? 28:18)
                 }
-                if height>13 {
+                if height>13 && width>18 {
                     Text(label).font(.caption.weight(current ? .semibold:.medium)).lineLimit(1).minimumScaleFactor(0.65)
                 }
             }.padding(.horizontal,4)
@@ -309,51 +382,71 @@ struct Panel:View {
             return true
         }
     }
-    @ViewBuilder var layoutPage:some View {
-        if e.scrolling(d.id) && c.continuous != false && !e.canCapture {
-            Button("开启连续滚动 · 授权窗口预览"){e.requestPreview()}.buttonStyle(.borderedProminent)
-        }
-        if live && e.enabled,let list=e.pages[d.id],list.overflow {
-            VStack(spacing:6) {
-                HStack {
-                    Image(systemName:"arrow.up.arrow.down")
-                    Text("滑动面板").bold()
-                    Spacer()
-                    Text(list.label).monospacedDigit()
-                }
-                Text(list.first>0 ? "↑  "+(e.wins[list.ids[list.first-1]]?.name ?? ""):"已到顶部").font(.caption).foregroundStyle(.secondary)
-                ForEach(list.visible,id:\.self){id in
-                    HStack {
+    func panelPreview(_ page:WindowPage)->some View {
+        let across=page.horizontal
+        let strip=across ? AnyLayout(HStackLayout(spacing:6)):AnyLayout(VStackLayout(spacing:6))
+        let tile=across ? AnyLayout(VStackLayout(spacing:5)):AnyLayout(HStackLayout(spacing:6))
+        let end=page.customized ? page.end:min(page.ids.count,Int(ceil(page.position))+page.count)
+        let before=page.first>0 ? e.wins[page.ids[page.first-1]]?.name : nil
+        let after=end<page.ids.count ? e.wins[page.ids[end]]?.name : nil
+        return VStack(spacing:6) {
+            HStack {
+                Image(systemName:across ? "arrow.left.arrow.right":"arrow.up.arrow.down")
+                Text(across ? "横向滑动面板":"纵向滑动面板").bold()
+                Spacer()
+                Text(page.label).monospacedDigit()
+            }
+            if !across {caption(page.position<=0 ? "已到顶部":"↑  "+(before ?? "向上滚动"))}
+            strip {
+                ForEach(page.first..<end,id:\.self){index in
+                    let id=page.ids[index]
+                    tile {
                         if let icon=e.wins[id]?.app.icon {Image(nsImage:icon).resizable().frame(width:21,height:21)}
                         Text(e.wins[id]?.name ?? "窗口").lineLimit(1)
-                        Spacer()
-                        Text(String((list.ids.firstIndex(of:id) ?? 0)+1)).foregroundStyle(.secondary)
-                    }.padding(.horizontal,10).frame(height:36)
+                        if !across {Spacer()}
+                        Text(String(index+1)).font(.caption).foregroundStyle(.secondary)
+                    }.padding(.horizontal,across ? 4:10).frame(maxWidth:.infinity).frame(height:across ? 80:36)
                     .background(Color.accentColor.opacity(0.12),in:RoundedRectangle(cornerRadius:8))
                 }
-                Text(list.end<list.ids.count ? "↓  "+(e.wins[list.ids[list.end]]?.name ?? ""):"已到底部").font(.caption).foregroundStyle(.secondary)
-            }.padding(10).background(Color.primary.opacity(0.04),in:RoundedRectangle(cornerRadius:12))
+            }
+            if across {
+                HStack {
+                    caption(page.position<=0 ? "已到左端":"←  "+(before ?? "向左滚动"))
+                    Spacer()
+                    caption(page.position>=page.maxPosition ? "已到右端":(after ?? "向右滚动")+"  →")
+                }
+            } else {caption(page.position>=page.maxPosition ? "已到底部":"↓  "+(after ?? "向下滚动"))}
+        }.padding(10).background(Color.primary.opacity(0.04),in:RoundedRectangle(cornerRadius:12))
             .overlay(SwipeSurface(display:d.id))
-        } else {preview}
+            .help(across ? "在预览上滚动，或点按左半边、右半边切换一栏。":"在预览上滚动，或点按上半边、下半边切换一行。")
+    }
+    @ViewBuilder var layoutPage:some View {
+        let cap=e.capacity(d)
+        if live && e.enabled,let page=e.pages[d.id],page.overflow {
+            panelPreview(page)
+        } else {layoutPreview(cap)}
         if !live {caption(d.estimated ? "离线预设 · 预览尺寸为示意，接入后按实际可用区域重算。":"离线预设 · 已按上次连接的尺寸预览。")}
-        else {caption("\(Int(d.visible.width)) × \(Int(d.visible.height)) pt 可用区域   ·   "+(e.enabled && c.tiles ? "当前 \(rows.count) 个区块":"预览")+"   ·   本屏独立保存")}
-        SectionCard("布局方式"){styles;Divider();Text(e.scrolling(d.id) ? "每屏显示":"窗口上限").font(.headline);counts}
+        else {caption("\(Int(d.visible.width)) × \(Int(d.visible.height)) pt 可用区域   ·   "+layoutSummary(cap)+"   ·   本屏独立保存")}
+        SectionCard("布局方式"){
+            styles(cap)
+            Divider()
+            if cap.style==c.style {Text(panelEnabled ? "每屏显示":"窗口上限").font(.headline)}
+            counts(cap)
+            panelControls
+        }
         if live,e.scrolling(d.id),let page=e.pages[d.id],!page.customized,page.heights.count>1,
            let low=page.heights.min(),let high=page.heights.max(),high-low>1 {
-            caption("受窗口最小高度限制，行高已调整为 "+page.heights.map{String(Int($0))}.joined(separator:" / ")+" pt，保留行间距。")
+            caption((page.horizontal ? "受窗口最小宽度限制，栏宽已调整为 ":"受窗口最小高度限制，行高已调整为 ")+page.heights.map{String(Int($0))}.joined(separator:" / ")+" pt。")
         }
-        if e.enabled && live,let actual=e.actualStyle[d.id],actual != c.style {
-            caption("当前窗口无法按所选方式全部排下，已暂用"+actual.rawValue+"避免重叠。空间足够后自动恢复"+c.style.rawValue+"。")
-        }
-        if c.tiles && !e.scrolling(d.id) && e.enabled && live && rows.count<min(c.limit,e.order.filter{e.wins[$0]?.screen==d.id && !e.floating.contains($0)}.count) {
+        if cap.notice==nil && c.tiles && !panelEnabled && e.enabled && live && rows.count<min(c.limit,e.order.filter{e.wins[$0]?.screen==d.id && !e.floating.contains($0)}.count) {
             caption("受屏幕或窗口最小尺寸限制，当前平铺 \(rows.count) 个区块。其余窗口"+(c.stack ? "优先堆叠，放不下时居中。":"居中浮动。"))
         }
-        if c.style == .columns && c.usesRows(on:d.visible) {
+        if c.style == .columns && !horizontal {
             caption("此屏分栏为上下排列，与分行共用滑动面板设置。")
         }
         SectionCard("尺寸与间距"){
-        if c.usesRows(on:d.visible) && c.scrollPanel==true && c.continuous != false && e.canCapture {
-            caption("拖动窗口的上边缘或下边缘，单独调整行高。其他窗口大小不变，可上下滚动查看。")
+        if panelEnabled && c.continuous != false && e.canCapture {
+            caption(horizontal ? "拖动窗口的左边缘或右边缘，单独调整栏宽。其他窗口大小不变，可左右滚动查看。":"拖动窗口的上边缘或下边缘，单独调整行高。其他窗口大小不变，可上下滚动查看。")
         } else {
             caption("拖动窗口边缘时，其他窗口会随之调整，保持整屏平铺。")
         }
@@ -366,21 +459,8 @@ struct Panel:View {
         Button("调整四边留白…"){e.page=4}
         }
         SectionCard("新窗口与排列"){
-        if c.usesRows(on:d.visible) {
-            Toggle("滑动面板",isOn:Binding(get:{c.scrollPanel==true},set:{v in e.change(d.id){$0.scrollPanel=v}}))
-            if c.scrollPanel==true {
-                Toggle("连续滚动",isOn:Binding(get:{c.continuous != false},set:{v in e.change(d.id){$0.continuous=v}}))
-                if c.continuous != false && e.canCapture {
-                    caption("滚动预览区、行间空隙或右侧滑条，可停在任意位置。点按部分露出的窗口即可完整显示。")
-                } else if c.continuous != false {
-                    caption("连续滚动需要屏幕录制权限来显示窗口局部。画面仅保存在内存中。授权前按整行切换。")
-                    Button("授权窗口预览"){e.requestPreview()}
-                } else {caption("每次切换一行，屏幕外的窗口会暂时最小化。")}
-                if let page=e.pages[d.id],page.overflow {pager(page)}
-            }
-        }
         Picker("新窗口",selection:binding(\.main)){Text("下一个空区块").tag(false);Text("主区块").tag(true)}
-        if !e.scrolling(d.id) {
+        if !panelEnabled {
         Picker("屏幕已满",selection:binding(\.stack)){Text("堆叠").tag(true);Text("居中浮动").tag(false)}
         Picker("移入满屏",selection:binding(\.swap)){Text("交换位置").tag(true);Text("加入堆叠").tag(false)}
         }
@@ -395,7 +475,6 @@ struct Panel:View {
             e.tile()
         }.help("保留各屏幕的自动平铺开关")
     }
-    func ConfigForLimit(_ n:Int)->Config {var v=c;v.limit=n;return v}
     func slider(_ label:String,_ key:WritableKeyPath<Config,Double>,_ max:Double)->some View{
         HStack{Text(label);spacing(key,max);Text("\(Int(c[keyPath:key])) pt").monospacedDigit().frame(width:50,alignment:.trailing)}
     }
@@ -534,9 +613,10 @@ struct Panel:View {
         }
         SectionCard("拖放与滚动"){
             Label("拖动标题栏，松开即可与目标窗口交换位置。",systemImage:"arrow.left.arrow.right")
-            Label("拖动窗口边缘，其他窗口跟随调整。开启连续滚动后可单独调行高。",systemImage:"arrow.left.and.right")
+            Label("拖动窗口边缘，其他窗口跟随调整。连续滚动时可单独调栏宽或行高。",systemImage:"arrow.left.and.right")
             Label("拖到另一块屏幕，按该屏设置排列。",systemImage:"display.2")
-            Label("在行间空隙或右侧滑条滚动，可停在任意位置。",systemImage:"arrow.up.and.down")
+            Label("横向滑动面板可在栏间或底部滑条滚动，也可用触控板左右滑动。",systemImage:"arrow.left.arrow.right")
+            Label("纵向滑动面板可在行间或右侧滑条上下滚动。",systemImage:"arrow.up.and.down")
         }
     }
     @ViewBuilder var keyboard:some View {
@@ -627,19 +707,27 @@ struct Panel:View {
 
 private final class WheelSurface:NSView {
     var display=""
+    var wheelOnly=false
+    override func hitTest(_ point:NSPoint)->NSView? {
+        if wheelOnly && NSApp.currentEvent?.type != .scrollWheel {return nil}
+        return super.hitTest(point)
+    }
     override func scrollWheel(with event:NSEvent) {
         let e=Engine.shared
         e.input(event,display)
     }
     override func mouseDown(with event:NSEvent) {
         let point=convert(event.locationInWindow,from:nil)
-        Engine.shared.turn(display,point.y>bounds.midY ? -1:1)
+        let engine=Engine.shared
+        let previous=engine.pages[display]?.horizontal==true ? point.x<bounds.midX:point.y>bounds.midY
+        engine.turn(display,previous ? -1:1)
     }
 }
 private struct SwipeSurface:NSViewRepresentable {
     let display:String
+    var wheelOnly=false
     func makeNSView(context:Context)->WheelSurface {
-        let view=WheelSurface();view.display=display;return view
+        let view=WheelSurface();view.display=display;view.wheelOnly=wheelOnly;return view
     }
-    func updateNSView(_ view:WheelSurface,context:Context){view.display=display}
+    func updateNSView(_ view:WheelSurface,context:Context){view.display=display;view.wheelOnly=wheelOnly}
 }
