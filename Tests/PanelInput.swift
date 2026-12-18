@@ -77,7 +77,8 @@ func testLandscapePanel(_ e:Engine,_ d:Monitor) {
         }
         let renderer=e.renderers[s]!,doc=renderer.latest!
         precondition(!renderer.busy && renderer.canvas==nil && abs(doc.page.position-offset)<0.0001)
-        precondition(doc.page.horizontal && e.pages[s]?.count==count && e.capacity(d).selected==count)
+        let selected:Int?=doc.page.customized ? nil:count
+        precondition(doc.page.horizontal && e.pages[s]?.count==count && e.capacity(d).selected==selected)
         let expected=Set(doc.whole.map{doc.page.ids[$0]})
         precondition(Set(e.panelHidden.keys)==Set(e.order).subtracting(expected))
         if canPark {precondition(Set(e.edgeRows.keys)==Set(e.panelHidden.keys))}
@@ -92,6 +93,39 @@ func testLandscapePanel(_ e:Engine,_ d:Monitor) {
             precondition(EdgeParking.matches(rect,value.parked) && d.frame.intersection(rect).width<=1)
             precondition(e.screens.allSatisfy{$0.id==s || !$0.frame.intersects(rect)})
         }
+    }
+    func verifyZoom(_ index:Int) {
+        let doc=e.renderers[s]!.latest!,id=doc.page.ids[index],w=e.wins[id]!
+        let order=e.order,sizes=e.rowSizes[s],settings=e.prefs.screens
+        let otherDisplays=e.layout.revisions.filter{$0.key != s}
+        let parked=e.edgeRows.keys.filter{e.wins[$0]?.screen==s}
+        let area=e.config(s).area(d.visible)
+        precondition(doc.whole.contains(index) && closeEnough(axRect(w.el)!,doc.box(index)))
+        func checkState(){
+            precondition(e.order==order && e.prefs.screens==settings)
+            precondition(e.layout.revisions.filter{$0.key != s}==otherDisplays)
+            for key in parked {precondition(get(e.wins[key]!.el,"AXMinimized") as? Bool==false)}
+        }
+        func checkZoom(){
+            checkState()
+            precondition(e.zoom[s]==id && get(w.el,"AXMinimized") as? Bool==false)
+            precondition(closeEnough(axRect(w.el)!,area))
+        }
+        e.barAction(11,window:id)
+        checkZoom()
+        // Simulate a fresh layout pass, then wait through both delayed AX checks.
+        e.layout.invalidate(s);e.tile()
+        checkZoom()
+        wait(0.15);checkZoom()
+        wait(0.26);checkZoom()
+        precondition(onscreen().contains{$0.0==id && closeEnough($0.2,area)})
+        e.barAction(11,window:id)
+        settle(doc.page.position,count:doc.page.count)
+        checkState()
+        let restored=e.renderers[s]!.latest!
+        precondition(e.zoom[s]==nil && e.rowSizes[s]==sizes && restored.page.ids==doc.page.ids)
+        precondition(restored.track==doc.track && restored.whole==doc.whole && restored.slices==doc.slices)
+        precondition(closeEnough(axRect(w.el)!,doc.box(index)))
     }
     e.change(s){$0=Config(style:.columns,limit:2,scrollPanel:true)}
     wait(0.45)
@@ -130,12 +164,19 @@ func testLandscapePanel(_ e:Engine,_ d:Monitor) {
     e.focus(e.order[3]);settle(2)
     precondition(!e.renderers[s]!.constrained.contains(displaced))
     e.turn(s,-1);settle(1)
+    e.scrollTo(s,0.5);settle(0.5)
+    precondition(e.renderers[s]?.latest?.whole==[1])
+    verifyZoom(1)
     e.focus(e.order[0]);settle(0)
     let original=e.wins[e.order[0]]!.rect,right=e.wins[e.order[1]]!.rect
     e.action(27)
     let wider=e.renderers[s]!.latest!
     precondition(wider.page.customized && wider.box(0).width>original.width && wider.box(1).width==right.width)
     precondition(e.capacity(d).selected==nil)
+    e.focus(e.order[3]);settle(wider.limit)
+    verifyZoom(2)
+    e.focus(e.order[0]);settle(0)
+    print("Window bar zoom and restore passed at a half-column offset and after custom sizing")
     e.action(10);settle(0)
     precondition(e.wins[e.order[0]]!.rect==original && e.wins[e.order[1]]!.rect==right)
     // Between single columns there are only previews. The focused fixture

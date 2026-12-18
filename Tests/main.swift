@@ -468,7 +468,26 @@ if e.canCapture {
                 }
             }
         }
-        stopAt(0,1);stopAt(0.5,2);stopAt(1,1);stopAt(0,1)
+        stopAt(0,1);stopAt(0.5,2)
+        let owner=e.wins[e.order[1]]!,beforeZoom=owner.rect
+        let hidden=e.edgeRows.mapValues(\.parked)
+        e.barAction(11,window:owner.id)
+        // Some apps reapply an old frame after the initial resize.
+        owner.move(beforeZoom)
+        waitFor(0.44)
+        precondition(e.zoom[outer.id]==owner.id && e.active==owner.id)
+        precondition(closeEnough(axRect(owner.el)!,e.config(outer.id).area(outer.visible)))
+        precondition(e.edgeRows.mapValues(\.parked)==hidden && sheet.panels.isEmpty)
+        e.turn(outer.id,1)
+        precondition(e.pages[outer.id]?.position==0.5)
+        e.barAction(11,window:owner.id)
+        precondition(e.pages[outer.id]?.position==0.5 && closeEnough(axRect(owner.el)!,beforeZoom))
+        stopAt(0.5,2)
+        e.barAction(11,window:owner.id)
+        e.focus(e.order.last!)
+        precondition(e.zoom[outer.id]==nil && e.active==e.order.last && e.pages[outer.id]?.position==1)
+        print("Portrait zoom, delayed frame correction, restore and deliberate window switch passed")
+        stopAt(1,1);stopAt(0,1)
         var rediscovered=e.wins
         let parkedID=e.edgeRows.keys.first!
         rediscovered[parkedID]=nil

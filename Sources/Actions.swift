@@ -32,7 +32,10 @@ extension Engine {
         guard let w=wins[active],let d=screens.first(where:{$0.id==s}) else{return}
         let rows=groups[s] ?? []
         switch key {
-        case 11:zoom[s]=zoom[s]==active ? nil:active;tile();w.raise()
+        case 11:
+            guard managedWindow(w.id) != nil,renderers[s]?.waitingForAX != true else{return}
+            zoom[s]=zoom[s]==w.id ? nil:w.id
+            tile();w.raise()
         case 12:
             zoom[s]=nil
             if !floating.insert(active).inserted {floating.remove(active)} else {center(active,d)}

@@ -2,6 +2,13 @@
 
 ## 未发布
 
+## [2.5.2](https://github.com/tengyueren-hue/ChuangXu/releases/tag/v2.5.2) · 2026-12-18
+
+内测版，构建号 25。适用于搭载 Apple 芯片并运行 macOS 15 或更高版本的 Mac。使用 Apple Development 开发签名，未经 Apple 公证。
+
+- 修复在滑动面板中点击「专注」后，Figma 等应用刚铺满屏幕就被收起、切到其他窗口的问题。专注期间只调整目标窗口，其他窗口保持原有停靠状态。
+- 点击「还原」后保留横向或纵向面板的滚动位置和手动调整的尺寸。应用自行恢复旧尺寸时，窗序会重新核对专注窗口的位置和大小。
+
 ## [2.5.1](https://github.com/tengyueren-hue/ChuangXu/releases/tag/v2.5.1) · 2026-12-18
 
 内测版，构建号 24。适用于 Apple Silicon Mac 和 macOS 15 及以上版本。使用 Apple Development 开发签名，未经 Apple 公证。

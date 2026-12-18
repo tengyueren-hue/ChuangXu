@@ -86,13 +86,16 @@ final class LayoutCoordinator {
                 for s in current {
                     guard let rows=engine.groups[s],let display=engine.screens.first(where:{$0.id==s}) else{continue}
                     for (k,row) in rows.enumerated() {
-                        guard let target=engine.plans[s]?.boxes[k] else{continue}
-                        for id in row where engine.zoom[s] != id && engine.panelHidden[id]==nil {
+                        guard let box=engine.plans[s]?.boxes[k] else{continue}
+                        for id in row where engine.panelHidden[id]==nil {
+                            let focused=engine.zoom[s]==id
+                            let target=focused ? engine.config(s).area(display.visible):box
                             if delay==1.0 && !safari.contains(id) {continue}
                             if let rect=frames[id],closeEnough(rect,target){continue}
                             guard let w=engine.wins[id],w.screen==s,let actual=axRect(w.el),!closeEnough(actual,target) else{continue}
-                            if delay==1.0 && (frames[id]==nil || nearest(actual,engine.screens)?.id != s) {continue}
+                            if (focused || delay==1.0) && (frames[id]==nil || nearest(actual,engine.screens)?.id != s) {continue}
                             w.rect=actual;w.move(target);repaired=true
+                            if focused {continue}
                             if let first=samples[id],closeEnough(first,actual),closeEnough(actual,w.rect) {
                                 let area=engine.config(s).area(display.visible)
                                 let old=engine.size(id)

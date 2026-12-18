@@ -175,7 +175,7 @@ extension Engine {
         if rail || seam {input(event,s)}
     }
     func turn(_ s:String,_ delta:Int) {
-        guard enabled,var page=pages[s],page.overflow else{return}
+        guard enabled,zoom[s]==nil,var page=pages[s],page.overflow else{return}
         if renderers[s] != nil {
             scrollTo(s,delta>0 ? floor(page.position)+1:ceil(page.position)-1)
             return
@@ -201,6 +201,7 @@ extension Engine {
     }
     func arrangePage(_ d:Monitor,_ ids:[ID],measure:Bool=true) {
         let s=d.id,c=config(s)
+        if let id=zoom[s],!ids.contains(id) {zoom[s]=nil}
         guard scrolling(s),!ids.isEmpty else{discardSheet(s);restorePanel(s);pages[s]=nil;arrange(d,ids);return}
         for id in Array(panelHidden.keys) where panelHidden[id]?.screen==s && !ids.contains(id) {restorePanelWindow(id)}
         let area=c.area(d.visible)
@@ -218,7 +219,8 @@ extension Engine {
         let count=slots.count
         let first=min(previous?.first ?? 0,ids.count-count)
         var page=WindowPage(ids:ids,first:first,count:count,heights:slots,horizontal:sizing.horizontal)
-        let smooth=continuousRows(s)
+        // Zoom suspends input, not the sheet's sizing or fractional offset.
+        let smooth=canCapture
         if smooth {
             page.applyHeights(rowSizes[s] ?? [:],minimums:sizing.minimums,area:area,gap:c.gap)
         }
@@ -229,6 +231,24 @@ extension Engine {
             } else if smooth,previous.count==count,previous.customized==page.customized {
                 page.seek(previous.position)
             }
+        }
+        if let id=zoom[s],let i=ids.firstIndex(of:id),let w=wins[id] {
+            // Keep parked windows parked. Restoring them and then minimizing
+            // them again can activate another app and eject the zoom owner.
+            if smooth {
+                let doc=sheet(d,page)
+                if !doc.whole.contains(i) {page.seek(doc.aligned(i))}
+            } else {page.show(id)}
+            if let renderer=renderers[s] {
+                renderer.cancelMotion()
+                renderer.clear()
+                renderer.latest=nil
+            }
+            requestedRow[s]=nil;pages[s]=page
+            restorePanelWindow(id,to:area)
+            w.move(area)
+            groups[s]=[[id]];plans[s]=Plan(boxes:[0:area]);actualStyle[s]=c.style
+            return
         }
         if let requested=requestedRow[s] {page.show(requested)}
         else if let previous,let incoming=ids.first(where:{!previous.ids.contains($0) && wins[$0]?.bundle==SafariDiscovery.bundle}) {

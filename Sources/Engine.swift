@@ -537,7 +537,7 @@ final class Engine:ObservableObject {
         active=list.first(where:{wins[$0.0] != nil && panelHidden[$0.0]==nil})?.0 ?? 0
         var layoutChanged=fresh
         if active != previous {
-            if !fresh && renderers[current]==nil {
+            if !fresh && renderers[current]==nil && zoom[current]==nil {
                 let first=pages[current]?.first
                 reveal(active)
                 layoutChanged=first != pages[current]?.first

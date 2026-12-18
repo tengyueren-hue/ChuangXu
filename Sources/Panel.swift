@@ -218,6 +218,7 @@ struct Panel:View {
     }
     func previewLabel(_ cap:LayoutCapacity)->String {
         if !live {return "离线预设"}
+        if let id=e.zoom[d.id],let w=e.wins[id] {return "专注 · "+w.name}
         if let page=e.pages[d.id],page.overflow {return layoutSummary(cap)+" · "+page.label}
         if !e.enabled || !c.tiles || rows.isEmpty {
             return cap.selected.map{"布局预览 · \($0) "+cap.unit} ?? "布局预览"
@@ -294,7 +295,7 @@ struct Panel:View {
                 if detail && e.canCapture {
                     caption("可停在任意位置。点按部分露出的窗口即可完整显示。")
                 }
-                if let page=e.pages[d.id],page.overflow {pager(page)}
+                if let page=e.pages[d.id],page.overflow,e.zoom[d.id]==nil {pager(page)}
             }
         }
     }
@@ -329,7 +330,7 @@ struct Panel:View {
             }.frame(width:r.width*scale,height:r.height*scale)
         }.frame(height:detail ? 212:158)
         .overlay {
-            if !detail,e.pages[d.id]?.overflow==true {SwipeSurface(display:d.id,wheelOnly:true)}
+            if !detail,e.pages[d.id]?.overflow==true,e.zoom[d.id]==nil {SwipeSurface(display:d.id,wheelOnly:true)}
         }
     }
     func block(_ k:Int,_ b:CGRect,_ scale:CGFloat,_ g:[ID])->some View {
