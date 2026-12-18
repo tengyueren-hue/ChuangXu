@@ -21,12 +21,18 @@ func closeEnough(_ a:CGRect,_ b:CGRect)->Bool {
     abs(a.minX-b.minX)<2 && abs(a.minY-b.minY)<2 && abs(a.width-b.width)<2 && abs(a.height-b.height)<2
 }
 final class Win {
-    let el:AXUIElement, id:ID, app:NSRunningApplication, original:CGRect
+    private(set) var el:AXUIElement
+    let id:ID, app:NSRunningApplication, original:CGRect
     var rect:CGRect, screen:String, title:String
     var bundle:String {app.bundleIdentifier ?? name}
     var name:String {app.localizedName ?? "窗口"}
     init(_ e:AXUIElement,_ i:ID,_ a:NSRunningApplication,_ r:CGRect,_ d:String){
         el=e;id=i;app=a;original=r;rect=r;screen=d;title=get(e,"AXTitle") as? String ?? ""
+    }
+    func refresh(from current:Win){
+        // The system window ID can survive replacement of its AX element.
+        // Keep the original frame for "restore and pause".
+        el=current.el;rect=current.rect;title=current.title;screen=current.screen
     }
     func move(_ target:CGRect){
         var r=target
@@ -40,7 +46,7 @@ final class Win {
         if r.width<rect.width || r.height<rect.height {set(el,"AXSize",size)}
         if r.origin != rect.origin {set(el,"AXPosition",point)}
         if axRect(el)?.size != r.size {set(el,"AXSize",size)}
-        rect=axRect(el) ?? r
+        if let actual=axRect(el) {rect=actual}
     }
     func raise(){
         app.activate(options:[])
@@ -67,19 +73,51 @@ func onscreen()->[(ID,pid_t,CGRect)]{
         return (id,pid,r)
     }
 }
-func discover(_ app:NSRunningApplication,_ visible:Set<ID>,_ screens:[Monitor])->[Win] {
+// Safari can appear in the WindowServer list before AXWindows is ready.
+// Retry individual missing IDs for a bounded interval, even with a stable
+// window list. A second window must not extend the first one's deadline.
+struct SafariDiscovery {
+    static let bundle="com.apple.Safari"
+    private var deadlines=[ID:TimeInterval]()
+    private var next=TimeInterval.infinity
+    func due(_ now:TimeInterval)->Bool {now>=next}
+    func pending(_ id:ID,_ now:TimeInterval)->Bool {(deadlines[id] ?? 0)>now}
+    mutating func update(_ unresolved:Set<ID>,at now:TimeInterval){
+        deadlines=deadlines.filter{unresolved.contains($0.key)}
+        for id in unresolved where deadlines[id]==nil {deadlines[id]=now+2.4}
+        next=deadlines.values.contains(where:{$0>now}) ? now+0.25:.infinity
+    }
+}
+
+func discover(_ app:NSRunningApplication,_ visible:Set<ID>,_ screens:[Monitor],
+              unresolved:((Set<ID>)->Void)?=nil)->[Win] {
     let a=AXUIElementCreateApplication(app.processIdentifier)
     AXUIElementSetMessagingTimeout(a,0.15)
-    return (get(a,"AXWindows") as? [AXUIElement] ?? []).compactMap{ e in
+    var pending=visible
+    let windows=(get(a,"AXWindows") as? [AXUIElement] ?? []).compactMap{ e -> Win? in
         var i:ID=0,can=DarwinBoolean(false)
-        guard windowNumber(e,&i) == .success,visible.contains(i),
-              get(e,"AXSubrole") as? String=="AXStandardWindow",
-              get(e,"AXFullScreen") as? Bool != true,get(e,"AXMinimized") as? Bool != true,
-              AXUIElementIsAttributeSettable(e,"AXSize" as CFString,&can) == .success,can.boolValue,
+        guard windowNumber(e,&i) == .success,visible.contains(i) else{return nil}
+        guard let role=get(e,"AXSubrole") as? String else{
+            if let kind=get(e,"AXRole") as? String,kind != "AXWindow" {pending.remove(i)}
+            return nil
+        }
+        // A Safari browser can temporarily report AXDialog during restore.
+        // Wait for the normal role rather than tiling dialogs or sheets.
+        if role != "AXStandardWindow",app.bundleIdentifier==SafariDiscovery.bundle,
+           (get(e,"AXIdentifier") as? String)?.hasPrefix("SafariWindow?")==true {return nil}
+        guard role=="AXStandardWindow",get(e,"AXFullScreen") as? Bool != true,
+              get(e,"AXMinimized") as? Bool != true else{
+            pending.remove(i)
+            return nil
+        }
+        guard AXUIElementIsAttributeSettable(e,"AXSize" as CFString,&can) == .success,can.boolValue,
               AXUIElementIsAttributeSettable(e,"AXPosition" as CFString,&can) == .success,can.boolValue,
               let r=axRect(e),let s=nearest(r,screens) else{return nil}
+        pending.remove(i)
         return Win(e,i,app,r,s.id)
     }
+    unresolved?(pending)
+    return windows
 }
 func nearest(_ r:CGRect,_ screens:[Monitor])->Monitor? {
     func score(_ s:Monitor)->CGFloat {let i=s.frame.intersection(r);return i.width*i.height}

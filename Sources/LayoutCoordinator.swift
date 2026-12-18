@@ -68,7 +68,12 @@ final class LayoutCoordinator {
     func reconcile(_ engine:Engine,_ changed:[String:Int]){
         guard !changed.isEmpty else{return}
         var samples=[ID:CGRect]()
-        for delay in [0.10,0.36] {
+        let safari=Set(changed.keys.flatMap{engine.groups[$0] ?? []}.flatMap{$0}.filter{
+            engine.wins[$0]?.bundle==SafariDiscovery.bundle
+        })
+        // Safari may apply its saved window frame after the initial layout.
+        let delays=safari.isEmpty ? [0.10,0.36]:[0.10,0.36,1.0]
+        for delay in delays {
             DispatchQueue.main.asyncAfter(deadline:.now()+delay){[weak self,weak engine] in
                 guard let self,let engine,engine.enabled,engine.drag==nil,
                       NSEvent.pressedMouseButtons & 1 == 0 else{return}
@@ -81,8 +86,10 @@ final class LayoutCoordinator {
                     for (k,row) in rows.enumerated() {
                         guard let target=engine.plans[s]?.boxes[k] else{continue}
                         for id in row where engine.zoom[s] != id {
+                            if delay==1.0 && !safari.contains(id) {continue}
                             if let rect=frames[id],closeEnough(rect,target){continue}
                             guard let w=engine.wins[id],w.screen==s,let actual=axRect(w.el),!closeEnough(actual,target) else{continue}
+                            if delay==1.0 && (frames[id]==nil || nearest(actual,engine.screens)?.id != s) {continue}
                             w.rect=actual;w.move(target);repaired=true
                             if let first=samples[id],closeEnough(first,actual),closeEnough(actual,w.rect) {
                                 let area=engine.config(s).area(display.visible)

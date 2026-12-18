@@ -9,6 +9,16 @@ struct WindowPage {
     var end:Int {first+count}
     var visible:[ID] {Array(ids[first..<end])}
     var overflow:Bool {ids.count>count}
+    // The renderer can be absent while the Dock resizes. Keep the logical
+    // first row and the continuous offset in sync across that rebuild.
+    mutating func show(_ id:ID){
+        guard let i=ids.firstIndex(of:id) else{return}
+        first=max(i-count+1,min(i,first))
+        position=CGFloat(first)
+    }
+    mutating func includeNewFront(_ id:ID,previous:WindowPage?){
+        if previous?.ids.contains(id) != true {show(id)}
+    }
     var label:String {"\(first+1)–\(min(ids.count,Int(ceil(position))+count)) / \(ids.count)"}
 }
 
@@ -120,8 +130,7 @@ extension Engine {
             page.position=sheet(d,page).aligned(i);page.first=Int(floor(page.position));pages[s]=page
             return
         }
-        if i<page.first {page.first=i}
-        if i>=page.end {page.first=i-page.count+1}
+        page.show(id)
         pages[s]=page
     }
     func arrangePage(_ d:Monitor,_ ids:[ID]) {
@@ -143,6 +152,10 @@ extension Engine {
             page.first=min(k,ids.count-count)
         }
         page.position=CGFloat(page.first)
+        if let previous,let incoming=ids.first(where:{!previous.ids.contains($0) && wins[$0]?.bundle==SafariDiscovery.bundle}) {
+            // Safari can open on a different display before it gets focus.
+            page.show(incoming)
+        } else if wins[active]?.app.isActive==true {page.includeNewFront(active,previous:previous)}
         if c.continuous != false && canCapture && page.overflow && zoom[s]==nil {
             if let previous,Set(previous.ids)==Set(ids),previous.count==count,previous.first==page.first {
                 page.position=previous.position

@@ -81,6 +81,7 @@ final class Engine:ObservableObject {
     @Published var screens=Monitor.all()
     var wins=[ID:Win](), order=[ID](),groups=[String:[[ID]]](),plans=[String:Plan]()
     var chatShell=ChatShell()
+    private var safari=SafariDiscovery()
     var missingShellSince=[ID:Date]()
     var viewers=Set<ID>()
     var pendingViewerCheck=Set<ID>()
@@ -224,6 +225,10 @@ final class Engine:ObservableObject {
             let work=DispatchWorkItem{[weak self] in
                 guard let self,self.enabled else{return}
                 if let app,self.revealActivatedRow(app) {return}
+                if app?.bundleIdentifier==SafariDiscovery.bundle {
+                    self.safari=SafariDiscovery()
+                    self.last="safari-activation"
+                }
                 self.syncWindows()
             }
             self.activation=work
@@ -318,10 +323,18 @@ final class Engine:ObservableObject {
             if allowed != canCapture {canCapture=allowed;layout.reset();stopSheets();last="refresh"}
         }
         let ds=Monitor.all()
-        if ds.map({$0.id+NSStringFromRect($0.visible)}) != screens.map({$0.id+NSStringFromRect($0.visible)}) {
+        if ds.map({$0.id+NSStringFromRect($0.frame)}) != screens.map({$0.id+NSStringFromRect($0.frame)}) {
             restoreEdges()
             for old in screens where !ds.contains(where:{$0.id==old.id}) {restorePanel(old.id);pages[old.id]=nil}
             layout.reset();stopSheets();screens=ds;for d in ds {prefs.known[d.id]=d};selected=ds.first?.id ?? "";last="";overlays.clear()
+        } else if ds.map(\.visible) != screens.map(\.visible) {
+            // Dock icons can change the usable area on just one display.
+            // Leave scroll position and parked windows on other displays alone.
+            for (old,d) in zip(screens,ds) where old.visible != d.visible {
+                restoreEdges(d.id);discardSheet(d.id);layout.invalidate(d.id)
+                prefs.known[d.id]=d
+            }
+            screens=ds;last=""
         }
         syncWindows()
     }
@@ -363,7 +376,8 @@ final class Engine:ObservableObject {
         if busy {return}
         let sig=list.map{String($0.0)}.sorted().joined(separator:",")
         let previous=active
-        let fresh=last != sig || (Date()<deadline && !pending.isEmpty)
+        let retry=safari.due(CACurrentMediaTime())
+        let fresh=last != sig || retry || (Date()<deadline && !pending.isEmpty)
         if fresh {
             // Reuse standard windows only when the previous scan was complete.
             // Chat shells, title rules, viewer candidates and the front app are
@@ -373,6 +387,7 @@ final class Engine:ObservableObject {
             let previousByPID=Dictionary(grouping:prior,by:{$0.1})
             last=sig
             var found=[ID:Win]()
+            var missingSafari=Set<ID>()
             var previews=Set<ID>(),delayed=Set<ID>()
             let apps=NSWorkspace.shared.runningApplications.filter{$0.activationPolicy == .regular && !$0.isHidden && $0.processIdentifier != getpid()}
             for a in apps {
@@ -380,12 +395,14 @@ final class Engine:ObservableObject {
                 let pid=a.processIdentifier
                 guard let entries=byPID[pid] else{continue}
                 let ids=Set(entries.map{$0.0})
-                if incremental,!a.isActive,let old=previousByPID[pid],
+                if incremental,!a.isActive,!(retry && a.bundleIdentifier==SafariDiscovery.bundle),let old=previousByPID[pid],
                    ids==Set(old.map{$0.0}),canReuseWindows(entries) {
                     for id in ids {found[id]=wins[id]}
                     continue
                 }
-                let windows=discover(a,ids,screens)
+                let windows=discover(a,ids,screens){missing in
+                    if a.bundleIdentifier==SafariDiscovery.bundle {missingSafari.formUnion(missing)}
+                }
                 let shellNames=ChatShell.names[a.bundleIdentifier?.lowercased() ?? ""]
                 let primary=shellNames.flatMap { chatShell.primary(a,names:$0,visible:windows) }
                 let hasOther=windows.count>1 || panelHidden.values.contains{$0.app.processIdentifier==a.processIdentifier}
@@ -407,9 +424,18 @@ final class Engine:ObservableObject {
                         continue
                     }
                     if let old=wins[w.id] ?? parked[w.id],old.app.processIdentifier==w.app.processIdentifier {
-                        old.rect=w.rect;old.title=w.title;old.screen=w.screen;found[w.id]=old
+                        old.refresh(from:w);found[w.id]=old
                     } else {found[w.id]=w}
                 }
+            }
+            let now=CACurrentMediaTime()
+            safari.update(missingSafari,at:now)
+            // Do not reshuffle the other windows when an existing Safari
+            // window misses a single AX read while opening a new window.
+            for id in missingSafari where safari.pending(id,now) {
+                guard let old=wins[id],old.bundle==SafariDiscovery.bundle,
+                      byPID[old.app.processIdentifier]?.contains(where:{$0.0==id})==true else{continue}
+                found[id]=old
             }
             viewers=previews
             pendingViewerCheck=delayed
@@ -608,7 +634,7 @@ final class Engine:ObservableObject {
         w.screen=s
         clean[s]?.insert(a)
         if scrolling(s),var page=pages[s],!page.ids.contains(a),!config(s).main {
-            page.ids.append(a);page.first=max(0,page.ids.count-page.count);pages[s]=page
+            page.ids.append(a);page.show(a);pages[s]=page
         }
         active=a;tile()
         if let page=pages[s],page.ids.contains(a),!page.visible.contains(a) || panelHidden[a] != nil {reveal(a);tile()}

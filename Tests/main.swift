@@ -3,6 +3,40 @@ import Cocoa
 setbuf(stdout,nil)
 let _=NSApplication.shared
 do {
+    var safari=SafariDiscovery()
+    precondition(!safari.due(0))
+    safari.update([10],at:1)
+    precondition(!safari.due(1.1) && safari.due(1.32))
+    safari.update([10,11],at:2)
+    precondition(!safari.pending(10,3.5) && safari.pending(11,3.5))
+    safari.update([10],at:3.5)
+    precondition(!safari.due(5))
+    safari.update([],at:6)
+    safari.update([10],at:7)
+    precondition(safari.due(7.32))
+    safari.update([],at:7.33)
+    precondition(!safari.due(8))
+    print("Safari delayed AX readiness, separate deadlines and close/reopen passed")
+}
+do {
+    let prior=WindowPage(ids:[10,11,12,13,14],first:1,count:3,position:1.25)
+    var page=WindowPage(ids:prior.ids+[15],first:1,count:3,position:1)
+    page.includeNewFront(15,previous:prior)
+    precondition(page.visible==[13,14,15] && page.position==3 && page.ids==prior.ids+[15])
+    var same=prior
+    same.includeNewFront(14,previous:prior)
+    precondition(same.position==1.25 && same.first==1)
+    var leading=WindowPage(ids:[9]+prior.ids,first:2,count:3,position:2)
+    leading.includeNewFront(9,previous:prior)
+    precondition(leading.visible==[9,10,11] && leading.position==0)
+    var restored=WindowPage(ids:[10,11,12,13,14,15],first:2,count:3,position:2.25)
+    restored.show(15)
+    precondition(restored.first==3 && restored.position==3 && restored.visible.last==15)
+    restored.show(10)
+    precondition(restored.first==0 && restored.position==0)
+    print("New foreground windows stay in view without reordering or resetting existing rows")
+}
+do {
     func display(_ x:CGFloat,_ y:CGFloat=0)->Monitor {
         let box=CGRect(x:x,y:y,width:1080,height:1920)
         return Monitor(id:String(describing:x),name:"test",frame:box,visible:box)
@@ -190,7 +224,9 @@ defer{launch.terminate()}
 Thread.sleep(forTimeInterval:1)
 let a=NSRunningApplication(processIdentifier:launch.processIdentifier)!
 let ids=Set(onscreen().filter{$0.1==a.processIdentifier}.map{$0.0})
-let ws=discover(a,ids,ds)
+var pendingAX=Set<ID>()
+let ws=discover(a,ids.union([ID.max]),ds){pendingAX=$0}
+precondition(pendingAX==[ID.max])
 print("AX",AXIsProcessTrusted(),ids,ws.count)
 precondition(ws.count==4)
 let d=ds.first{$0.id==ws[0].screen}!
@@ -392,6 +428,12 @@ if e.canCapture {
         e.retainPanelWindows(&rediscovered,visible:ids)
         precondition(rediscovered[parkedID] != nil)
         precondition(e.edgeRows.count==1 && e.pages[outer.id]?.position==0)
+        // A Dock restore can arrive between discarding and rebuilding a sheet.
+        e.discardSheet(outer.id)
+        e.reveal(parkedID)
+        e.tile()
+        precondition(e.pages[outer.id]?.position==1 && e.panelHidden[parkedID]==nil)
+        precondition(outer.visible.contains(axRect(e.wins[parkedID]!.el)!))
         e.change(outer.id){$0.autoTile=false}
         precondition(e.panelHidden.isEmpty && e.edgeRows.isEmpty && UserDefaults.standard.data(forKey:"edgeRows")==nil)
         for w in ws {precondition(outer.visible.contains(axRect(w.el)!))}
