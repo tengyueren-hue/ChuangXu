@@ -2,6 +2,8 @@ import Darwin
 import Cocoa
 setbuf(stdout,nil)
 let _=NSApplication.shared
+testFixedResize()
+testRowTrack()
 do {
     var safari=SafariDiscovery()
     precondition(!safari.due(0))
@@ -448,6 +450,7 @@ if e.canCapture {
         precondition(e.edgeJournal.isEmpty && closeEnough(axRect(e.wins[saved.key]!.el)!,saved.value.home))
         e.change(outer.id){$0.autoTile=true}
         print("Portrait 4-window continuous scrolling, partial rows and disable/restore without Dock passed")
+        testPortraitResize(e,outer)
     }
 } else {print("SKIP continuous native test: capture unavailable")}
 e.pause(true)

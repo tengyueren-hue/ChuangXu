@@ -22,7 +22,7 @@ extension Engine {
         }
         if key==23 {if let w=wins[active],!w.title.isEmpty {prefs.rules[w.bundle,default:[]].append(w.title);tile()};return}
         if key==9 {layout.reset();sessionMin.removeAll();last="";tick();tile();return}
-        if key==10 {change(s){$0.cuts=[:];$0.ratio=0.5};return}
+        if key==10 {resetLayout(s);return}
         guard let w=wins[active],let d=screens.first(where:{$0.id==s}) else{return}
         let rows=groups[s] ?? []
         switch key {
@@ -62,6 +62,12 @@ extension Engine {
             else {clean[s]=[active];floating.remove(active)}
             zoom[s]=nil;tile();w.raise()
         case 27,28:
+            if continuousRows(s) {
+                var target=w.rect
+                target.size.height+=((key==27 ? 1:-1)*config(s).area(d.visible).height*0.05).rounded()
+                applyResize(w,from:w.rect,to:target,preview:false)
+                return
+            }
             guard let seam=plans[s]?.seams.first(where:{$0.region.intersects(w.rect)}) else{return}
             let before=(seam.horizontal ? w.rect.midX:w.rect.midY)<seam.pos
             change(s){c in c.cuts[seam.key]=max(0.1,min(0.9,(seam.pos-seam.start-c.gap/2)/seam.span+(before == (key==27) ? 0.05 : -0.05)))}
@@ -150,7 +156,7 @@ struct KeySpec:Codable,Equatable {
     }
 }
 enum Hotkeys {
-    static let labels=["网格","分栏","分行","侧栏","最多 1 个","最多 2 个","最多 3 个","最多 4 个","最多 5 个","重新排列","恢复等分","铺满 / 还原","浮动 / 平铺","移到主区","切换堆叠","下一块屏幕","移到左侧","移到右侧","移到上方","移到下方","防窥","暂停 / 继续","上个堆叠窗口","同标题始终浮动","下个窗口","上个窗口","演示模式","扩大","缩小","快捷键速查","窗口总览"]
+    static let labels=["网格","分栏","分行","侧栏","最多 1 个","最多 2 个","最多 3 个","最多 4 个","最多 5 个","重新排列","恢复布局","铺满 / 还原","浮动 / 平铺","移到主区","切换堆叠","下一块屏幕","移到左侧","移到右侧","移到上方","移到下方","防窥","暂停 / 继续","上个堆叠窗口","同标题始终浮动","下个窗口","上个窗口","演示模式","扩大","缩小","快捷键速查","窗口总览"]
     static let keys=["1","2","3","4","1","2","3","4","5","R","0","Z","F","↩","`","N","←","→","↑","↓","D","T","`","F","]","[","P","=","−","/","O"]
     static let codes=[18,19,20,21,18,19,20,21,23,15,29,6,3,36,50,45,123,124,126,125,2,17,50,3,30,33,35,24,27,44,31]
     static func spec(_ i:Int)->KeySpec {

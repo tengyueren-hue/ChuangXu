@@ -125,6 +125,11 @@ final class Engine:ObservableObject {
             NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
         }
     }
+    // Manual heights belong to live window IDs, never to an app or a row number.
+    var rowSizes=[String:[ID:CGFloat]]()
+    var requestedRow=[String:ID]()
+    var resizing:ID?
+    private var edgeDrag=false
     var panelHidden=[ID:Win]()
     var edgeRows=[ID:EdgeParking]()
     // Include unresolved restores, even after the live layout was discarded.
@@ -180,6 +185,7 @@ final class Engine:ObservableObject {
         var c=config(s)
         let wasTiling=c.tiles
         f(&c)
+        if c.style != config(s).style || c.limit != config(s).limit {rowSizes[s]=nil}
         var next=prefs
         next.screens[s]=c
         if prefs.linkedInsets==true {
@@ -235,13 +241,26 @@ final class Engine:ObservableObject {
             DispatchQueue.main.asyncAfter(deadline:.now()+0.032,execute:work)
         }
         mouseDown=NSEvent.addGlobalMonitorForEvents(matching:.leftMouseDown){[weak self] event in
-            guard let self,self.enabled,let id=onscreen().first(where:{$0.2.contains(self.pointer)})?.0,let w=self.wins[id] else{return}
+            guard let self,self.enabled else{return}
+            let point=event.cgEvent?.location ?? self.pointer
+            guard let id=self.resizeCandidate(at:point,in:onscreen()),let w=self.wins[id] else{return}
+            self.edgeDrag = !w.rect.insetBy(dx:10,dy:10).contains(point)
             self.dragConfirmed=false;self.nextProbe=0;self.dwell?.cancel();self.candidate=0
             self.releasePoint=nil;self.drag=(id,w.rect,event.modifierFlags.contains(.command))
         }
         mouseDrag=NSEvent.addGlobalMonitorForEvents(matching:.leftMouseDragged){[weak self] event in
             guard let self,let (id,old,_)=self.drag,let w=self.wins[id] else{return}
             let point=event.cgEvent?.location ?? self.pointer
+            if self.edgeDrag && !self.dragConfirmed {
+                let now=CACurrentMediaTime()
+                guard now>=self.nextProbe else{return}
+                self.nextProbe=now+0.025
+                if let r=axRect(w.el) {
+                    self.previewResize(w,from:old,to:r)
+                    if self.resizing==id {self.hint.clear();return}
+                    if self.translated(old,r) {self.dragConfirmed=true}
+                }
+            }
             guard !old.contains(point),let hit=self.dropTarget(w,point) else{self.hint.clear();return}
             if !self.dragConfirmed {
                 let now=CACurrentMediaTime()
@@ -290,7 +309,7 @@ final class Engine:ObservableObject {
         layout.reset();pendingLayout?.cancel();pendingLayout=nil
         enabled=false;hint.clear();stopSheets();restorePanel();Hotkeys.clear();overlays.clear();unpark();clean.removeAll();zoom.removeAll()
         if restore {for w in wins.values where config(w.screen).tiles {w.move(w.original)}}
-        groups=[:];plans=[:];pages=[:];drag=nil
+        groups=[:];plans=[:];pages=[:];drag=nil;resizing=nil;requestedRow=[:]
         UserDefaults.standard.set(false,forKey:"auto")
         if trusted && !conflict {Hotkeys.install()}
     }
@@ -362,12 +381,22 @@ final class Engine:ObservableObject {
         if overlays.bar.interacting && drag==nil && NSEvent.pressedMouseButtons & 1 != 0 {return}
         if NSEvent.pressedMouseButtons & 1 != 0 && releasePoint==nil {
             if renderers.values.contains(where:{$0.moving}) {return}
-            if drag==nil,let i=list.first(where:{$0.2.contains(pointer)})?.0,let w=wins[i]{drag=(i,w.rect,NSEvent.modifierFlags.contains(.command))}
+            if drag==nil,let i=resizeCandidate(at:pointer,in:list),let w=wins[i]{
+                edgeDrag = !w.rect.insetBy(dx:10,dy:10).contains(pointer)
+                drag=(i,w.rect,NSEvent.modifierFlags.contains(.command))
+            }
             return
         }
         if let (id,old,cmd)=drag {
             let point=releasePoint ?? pointer
+            let previewed=resizing==id
             drag=nil;dragConfirmed=false;releasePoint=nil;hint.clear()
+            edgeDrag=false;resizing=nil
+            if previewed,let w=wins[id] {
+                w.rect=axRect(w.el) ?? old
+                if !applyResize(w,from:old,to:w.rect,preview:false) {layout.invalidate(w.screen);tile()}
+                return
+            }
             let unchanged=list.first(where:{$0.0==id}).map{closeEnough($0.2,old)} ?? false
             if !unchanged || !old.contains(point),let w=wins[id],let r=axRect(w.el),!closeEnough(r,old) {
                 w.rect=r;handleDrop(w,old,cmd || NSEvent.modifierFlags.contains(.command),at:point);return
@@ -460,6 +489,9 @@ final class Engine:ObservableObject {
                 guard let w=found[id] else{return false}
                 return config(w.screen).tiles && !ignored(w)
             }.count)
+            for s in rowSizes.keys {
+                rowSizes[s]=rowSizes[s]?.filter{found[$0.key] != nil || parked[$0.key] != nil}
+            }
             wins=found;sessionMin=sessionMin.filter{found[$0.key] != nil}
             for i in incoming.reversed(){
                 guard let w=wins[i] else{continue}
@@ -633,9 +665,7 @@ final class Engine:ObservableObject {
         }
         w.screen=s
         clean[s]?.insert(a)
-        if scrolling(s),var page=pages[s],!page.ids.contains(a),!config(s).main {
-            page.ids.append(a);page.show(a);pages[s]=page
-        }
+        if scrolling(s),old != s {requestedRow[s]=a}
         active=a;tile()
         if let page=pages[s],page.ids.contains(a),!page.visible.contains(a) || panelHidden[a] != nil {reveal(a);tile()}
         w.raise()
@@ -679,16 +709,8 @@ final class Engine:ObservableObject {
         if point != nil,let d=nearest(r,screens),d.id != s {
             move(w.id,to:d.id,dropped:true);return
         }
-        guard !floating.contains(w.id),let p=plans[s] else{return}
-        var c=config(s)
-        for seam in p.seams where seam.region.intersects(old) {
-            let x=seam.horizontal
-            let pairs=x ? [(old.minX,r.minX),(old.maxX,r.maxX)]:[(old.minY,r.minY),(old.maxY,r.maxY)]
-            for (a,b) in pairs where abs(a-seam.pos)<=c.gap/2+2 && abs(a-b)>1 && abs((x ? r.width:r.height)-(x ? old.width:old.height))>1 {
-                c.cuts[seam.key]=min(0.92,max(0.08,(seam.pos-c.gap/2-seam.start+b-a)/seam.span))
-            }
-        }
-        prefs.screens[s]=c;tile()
+        guard !floating.contains(w.id),config(s).tiles,zoom[s]==nil else{return}
+        if !applyResize(w,from:old,to:r,preview:false) {layout.invalidate(s);tile()}
     }
 }
 extension Array {

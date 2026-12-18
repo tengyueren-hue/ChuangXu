@@ -1,46 +1,70 @@
 import Cocoa
 import ScreenCaptureKit
 
-// The document uses top-left screen coordinates. Position is measured in
-// row pitches, so changes in scale or monitor size preserve the reading point.
+// Prefix sums include a trailing gap on both the viewport and the document.
+// This makes the bottom stop exact, even if only one row has changed height.
+struct RowTrack:Equatable {
+    let starts:[CGFloat],gap:CGFloat,span:CGFloat
+    init(heights:[CGFloat],area:CGFloat,gap:CGFloat){
+        self.gap=gap;span=area+gap
+        var offsets:[CGFloat]=[0]
+        for height in heights {offsets.append(offsets.last!+height+gap)}
+        starts=offsets
+    }
+    var total:CGFloat {starts.last!}
+    var travel:CGFloat {max(0,total-span)}
+    var limit:CGFloat {position(at:travel)}
+    func distance(_ position:CGFloat)->CGFloat {
+        let p=min(CGFloat(starts.count-1),max(0,position))
+        let i=Int(p)
+        if i+1>=starts.count {return total}
+        return starts[i]+(p-CGFloat(i))*(starts[i+1]-starts[i])
+    }
+    func position(at offset:CGFloat)->CGFloat {
+        let y=min(travel,max(0,offset))
+        guard y>0 else{return 0}
+        var lo=0,hi=starts.count-1
+        while hi-lo>1 {
+            let mid=(lo+hi)/2
+            if starts[mid]<=y {lo=mid} else {hi=mid}
+        }
+        return CGFloat(lo)+(y-starts[lo])/(starts[lo+1]-starts[lo])
+    }
+    func aligned(_ index:Int,from position:CGFloat)->CGFloat {
+        let y=distance(position)
+        if starts[index]>=y && starts[index+1]<=y+span {return position}
+        return self.position(at:max(starts[index+1]-span,min(starts[index],y)))
+    }
+    func range(at position:CGFloat)->Range<Int> {
+        let y=distance(position).rounded()
+        var i=Int(position)
+        if starts[i+1]-gap<=y {i+=1}
+        var end=i
+        while end<starts.count-1 && starts[end]<y+span-gap {end+=1}
+        return i..<end
+    }
+}
+
 struct Sheet {
     let area:CGRect
     let page:WindowPage
     let gap:CGFloat
-    var pitch:CGFloat {(area.height+gap)/CGFloat(page.count)}
-    var limit:CGFloat {CGFloat(page.ids.count-page.count)}
-    func distance(_ position:CGFloat)->CGFloat {
-        guard page.heights.count==page.count else{return position*pitch}
-        let index=Int(floor(position))
-        let slot=index%page.count
-        let cycles=CGFloat(index/page.count)*(area.height+gap)
-        let prefix=page.heights.prefix(slot).reduce(CGFloat.zero){$0+$1+gap}
-        return cycles+prefix+(position-CGFloat(index))*(page.heights[slot]+gap)
+    let track:RowTrack
+    init(area:CGRect,page:WindowPage,gap:CGFloat){
+        self.area=area;self.page=page;self.gap=gap
+        track=page.custom ?? RowTrack(heights:page.defaultHeights(in:area.height,gap:gap),area:area.height,gap:gap)
     }
-    // Invert distance in display points. Slots can have different minimum heights.
-    func position(at offset:CGFloat)->CGFloat {
-        if offset<=0 {return 0}
-        if offset>=distance(limit) {return limit}
-        guard page.heights.count==page.count else{return offset/pitch}
-        let span=area.height+gap,cycle=floor(offset/span)
-        var rest=offset-cycle*span
-        for (slot,height) in page.heights.enumerated() {
-            if rest<height+gap {return cycle*CGFloat(page.count)+CGFloat(slot)+rest/(height+gap)}
-            rest-=height+gap
-        }
-        return min(limit,(cycle+1)*CGFloat(page.count))
-    }
+    var limit:CGFloat {track.limit}
+    func distance(_ position:CGFloat)->CGFloat {track.distance(position)}
+    func position(at offset:CGFloat)->CGFloat {track.position(at:offset)}
     func box(_ i:Int)->CGRect {
         let scroll=distance(page.position).rounded()
-        let y=area.minY+distance(CGFloat(i)).rounded()-scroll
-        let end=area.minY+distance(CGFloat(i+1)).rounded()-scroll-gap
-        return CGRect(x:area.minX,y:y,width:area.width,height:end-y)
+        let top=track.starts[i].rounded(),bottom=track.starts[i+1].rounded()-gap
+        return CGRect(x:area.minX,y:area.minY+top-scroll,width:area.width,height:bottom-top)
     }
     var slices:[Int] {page.ids.indices.filter{box($0).intersection(area).height>0}}
     var whole:[Int] {slices.filter{area.contains(box($0))}}
-    func aligned(_ index:Int)->CGFloat {
-        min(limit,max(0,min(CGFloat(index),max(page.position,CGFloat(index-page.count+1)))))
-    }
+    func aligned(_ index:Int)->CGFloat {track.aligned(index,from:page.position)}
 }
 
 final class SliceView:NSView {
@@ -122,7 +146,6 @@ final class SheetRenderer:NSObject {
         capturing=true;lastCapture=Date()
         let scale=NSScreen.screens.first{flip($0.visibleFrame)==sheet.area || flip($0.visibleFrame).contains(sheet.area)}?.backingScaleFactor ?? 1
         let width=Int(min(2400,sheet.area.width*scale))
-        let height=Int(min(2400,(sheet.pitch-sheet.gap)*scale))
         Task { @MainActor [weak self] in
             guard let self else{return}
             defer{self.capturing=false}
@@ -134,6 +157,8 @@ final class SheetRenderer:NSObject {
                     guard self.ids.contains(id),engine.wins[id]?.app.processIdentifier==window.owningApplication?.processID else{continue}
                     let filter=SCContentFilter(desktopIndependentWindow:window)
                     let cfg=SCStreamConfiguration()
+                    guard let index=self.ids.firstIndex(of:id) else{continue}
+                    let height=Int(min(2400,sheet.box(index).height*scale))
                     let factor=min(CGFloat(filter.pointPixelScale),max(CGFloat(width)/max(1,filter.contentRect.width),CGFloat(height)/max(1,filter.contentRect.height)))
                     cfg.width=max(1,Int(filter.contentRect.width*factor))
                     cfg.height=max(1,Int(filter.contentRect.height*factor))
@@ -159,9 +184,10 @@ final class SheetRenderer:NSObject {
         p.collectionBehavior=[.transient,.ignoresCycle];p.level = .floating
         let v=SliceView(frame:CGRect(origin:.zero,size:rect.size))
         v.wantsLayer=true;v.layer?.masksToBounds=true
-        v.hit={ [weak self] point in
-            guard let doc=self?.latest else{return}
-            let pos=CGPoint(x:rect.minX+point.x,y:rect.minY+point.y)
+        v.hit={ [weak self,weak p] point in
+            guard let doc=self?.latest,let p else{return}
+            let r=flip(p.frame)
+            let pos=CGPoint(x:r.minX+point.x,y:r.minY+point.y)
             if let k=doc.slices.first(where:{doc.box($0).contains(pos)}) {
                 let e=Engine.shared
                 let next=doc.aligned(k)
@@ -237,7 +263,7 @@ final class SheetRenderer:NSObject {
             let goal=doc.distance(doc.page.position)
             let remaining=(goal-doc.distance(shownPosition))*exp(-dt/smoothing)
             shownPosition=abs(remaining)<0.5 ? doc.page.position:doc.position(at:goal-remaining)
-            var page=doc.page;page.position=shownPosition
+            var page=doc.page;page.seek(shownPosition)
             latest=Sheet(area:doc.area,page:page,gap:doc.gap)
             CATransaction.begin();CATransaction.setDisableActions(true)
             track.position=CGPoint(x:0,y:shownPosition==doc.page.position ? -goal.rounded():remaining-goal)
@@ -325,14 +351,28 @@ final class SheetRenderer:NSObject {
         handoff=work
         DispatchQueue.main.asyncAfter(deadline:.now()+0.035,execute:work)
     }
-    func showSlices(_ e:Engine,_ d:Monitor,_ doc:Sheet) {
+    func showSlices(_ e:Engine,_ d:Monitor,_ doc:Sheet,preview:Bool=false) {
         latest=doc
-        if let old=settled,old.area==doc.area,old.page.ids==doc.page.ids,
-           old.page.count==doc.page.count,old.page.heights==doc.page.heights,old.page.position==doc.page.position,old.gap==doc.gap,canvas==nil {return}
+        let slices=doc.slices.filter{!doc.area.contains(doc.box($0)) || (preview && e.panelHidden[doc.page.ids[$0]] != nil)}
+        // Resize an existing clipping panel in place as the edge moves.
+        // Parked rows stay previews until the pointer is released.
+        if canvas==nil,panels.count==slices.count,let old=settled,old.page.ids==doc.page.ids,
+           slices.allSatisfy({layers[doc.page.ids[$0]] != nil}) {
+            settled=doc
+            CATransaction.begin();CATransaction.setDisableActions(true)
+            for (panel,k) in zip(panels,slices) {
+                let rect=doc.box(k).intersection(doc.area)
+                if panel.frame != flip(rect) {panel.setFrame(flip(rect),display:true)}
+                place(k,doc,panel,rect,e)
+            }
+            CATransaction.commit()
+            rail?.state=doc.page;rail?.needsDisplay=true
+            return
+        }
         let outgoing=canvas,oldPanels=panels
         canvas=nil;panels=[];layers=[:];settled=doc
         CATransaction.begin();CATransaction.setDisableActions(true)
-        for k in doc.slices where !doc.area.contains(doc.box(k)) {
+        for k in slices {
             let rect=doc.box(k).intersection(doc.area)
             let panel=surface(rect,d.id,doc)
             // Resting slices must not cover native attachment viewers.
@@ -368,10 +408,10 @@ extension Engine {
     func scrollTo(_ s:String,_ value:CGFloat,smoothing:Double=0.032) {
         guard enabled,let renderer=renderers[s],var page=pages[s],
               let d=screens.first(where:{$0.id==s}),zoom[s]==nil else{return}
-        let target=min(CGFloat(page.ids.count-page.count),max(0,value))
+        let target=min(page.maxPosition,max(0,value))
         let previous=page.position
         guard target != previous else{return}
-        page.position=target;page.first=Int(target.rounded(.down));pages[s]=page
+        page.seek(target);pages[s]=page
         let doc=sheet(d,page)
         renderer.smoothing=NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.001:smoothing
         renderer.begin(self,d,doc,from:previous)

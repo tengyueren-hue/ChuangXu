@@ -6,20 +6,44 @@ struct WindowPage {
     var count:Int
     var position:CGFloat=0
     var heights=[CGFloat]()
-    var end:Int {first+count}
+    var custom:RowTrack?
+    var customized:Bool {custom != nil}
+    var maxPosition:CGFloat {custom?.limit ?? CGFloat(ids.count-count)}
+    var end:Int {custom?.range(at:position).upperBound ?? min(ids.count,first+count)}
     var visible:[ID] {Array(ids[first..<end])}
-    var overflow:Bool {ids.count>count}
+    var overflow:Bool {maxPosition>0}
+    func defaultHeights(in height:CGFloat,gap:CGFloat)->[CGFloat]{
+        let fallback=(height+gap)/CGFloat(count)-gap
+        return ids.indices.map{heights.count==count ? heights[$0%count]:fallback}
+    }
+    mutating func seek(_ value:CGFloat){
+        position=max(0,min(maxPosition,value))
+        first=custom?.range(at:position).lowerBound ?? Int(floor(position))
+    }
+    var railLength:CGFloat {
+        if let custom {return min(1,custom.span/custom.total)}
+        return CGFloat(count)/CGFloat(ids.count)
+    }
+    var railStart:CGFloat {
+        if let custom {return custom.distance(position)/custom.total}
+        return position/CGFloat(ids.count)
+    }
+    func railPosition(_ fraction:CGFloat)->CGFloat {
+        if let custom {return custom.position(at:fraction*custom.total)}
+        return fraction*CGFloat(ids.count)
+    }
     // The renderer can be absent while the Dock resizes. Keep the logical
     // first row and the continuous offset in sync across that rebuild.
     mutating func show(_ id:ID){
         guard let i=ids.firstIndex(of:id) else{return}
+        if let custom {seek(custom.aligned(i,from:position));return}
         first=max(i-count+1,min(i,first))
         position=CGFloat(first)
     }
     mutating func includeNewFront(_ id:ID,previous:WindowPage?){
         if previous?.ids.contains(id) != true {show(id)}
     }
-    var label:String {"\(first+1)–\(min(ids.count,Int(ceil(position))+count)) / \(ids.count)"}
+    var label:String {"\(first+1)–\(customized ? end:min(ids.count,Int(ceil(position))+count)) / \(ids.count)"}
 }
 
 final class ScrollInput {
@@ -58,18 +82,18 @@ final class PageRail:NSView {
         let y=bounds.height-convert(event.locationInWindow,from:nil).y
         let e=Engine.shared
         guard e.renderers[screenID] != nil else {e.turn(screenID,y>bounds.midY ? 1:-1);return}
-        let h=(bounds.height-8)/CGFloat(state.ids.count)
+        let h=bounds.height-8
         let loc=(y-4)/h
         e.renderers[screenID]?.draggingRail=true
-        start=state.position;grab=loc
-        if loc<start || loc>start+CGFloat(state.count) {
-            start=loc-CGFloat(state.count)/2;e.scrollTo(screenID,start)
+        start=state.railStart;grab=loc
+        if loc<start || loc>start+state.railLength {
+            start=loc-state.railLength/2;e.scrollTo(screenID,state.railPosition(start))
         }
     }
     override func mouseDragged(with event:NSEvent) {
         let y=bounds.height-convert(event.locationInWindow,from:nil).y
-        let h=(bounds.height-8)/CGFloat(state.ids.count)
-        Engine.shared.scrollTo(screenID,start+(y-4)/h-grab,smoothing:0.016)
+        let h=bounds.height-8
+        Engine.shared.scrollTo(screenID,state.railPosition(start+(y-4)/h-grab),smoothing:0.016)
     }
     override func mouseUp(with event:NSEvent) {
         Engine.shared.renderers[screenID]?.draggingRail=false
@@ -77,9 +101,9 @@ final class PageRail:NSView {
     override func draw(_ dirtyRect:NSRect) {
         NSColor.black.withAlphaComponent(0.48).setFill()
         NSBezierPath(roundedRect:bounds,xRadius:5,yRadius:5).fill()
-        let h=(bounds.height-8)/CGFloat(state.ids.count)
+        let h=bounds.height-8
         NSColor.white.withAlphaComponent(0.95).setFill()
-        NSBezierPath(roundedRect:NSRect(x:2,y:bounds.height-4-(state.position+CGFloat(state.count))*h,width:bounds.width-4,height:CGFloat(state.count)*h),xRadius:3,yRadius:3).fill()
+        NSBezierPath(roundedRect:NSRect(x:2,y:bounds.height-4-(state.railStart+state.railLength)*h,width:bounds.width-4,height:state.railLength*h),xRadius:3,yRadius:3).fill()
     }
 }
 
@@ -88,6 +112,9 @@ extension Engine {
         let c=config(s)
         guard c.tiles,c.scrollPanel == true,let display=screens.first(where:{$0.id==s}) ?? prefs.known[s] else{return false}
         return c.usesRows(on:display.visible)
+    }
+    func continuousRows(_ s:String)->Bool {
+        scrolling(s) && canCapture && config(s).continuous != false && zoom[s]==nil
     }
     func scroll(_ event:NSEvent) {
         guard enabled,drag==nil,!overlays.bar.interacting,let d=screens.first(where:{$0.visible.contains(pointer)}),
@@ -127,7 +154,7 @@ extension Engine {
         guard let s=wins[id]?.screen,var page=pages[s],let i=page.ids.firstIndex(of:id) else{return}
         if let renderer=renderers[s],let d=screens.first(where:{$0.id==s}) {
             renderer.cancelMotion()
-            page.position=sheet(d,page).aligned(i);page.first=Int(floor(page.position));pages[s]=page
+            page.seek(sheet(d,page).aligned(i));pages[s]=page
             return
         }
         page.show(id)
@@ -148,18 +175,24 @@ extension Engine {
         let first=min(previous?.first ?? 0,ids.count-count)
         var page=WindowPage(ids:ids,first:first,count:count)
         page.heights=rowHeights(minimums,count:count,area:area.height,gap:c.gap) ?? [area.height]
-        if let previous,Set(previous.ids) != Set(ids),let anchor=previous.visible.first,let k=ids.firstIndex(of:anchor) {
-            page.first=min(k,ids.count-count)
+        let smooth=continuousRows(s)
+        if smooth {
+            page.applyHeights(rowSizes[s] ?? [:],minimums:minimums,area:area,gap:c.gap)
         }
-        page.position=CGFloat(page.first)
-        if let previous,let incoming=ids.first(where:{!previous.ids.contains($0) && wins[$0]?.bundle==SafariDiscovery.bundle}) {
+        page.seek(CGFloat(first))
+        if let previous {
+            if Set(previous.ids) != Set(ids) {
+                if let anchor=previous.visible.first,let k=ids.firstIndex(of:anchor) {page.seek(CGFloat(k))}
+            } else if smooth,previous.count==count,previous.customized==page.customized {
+                page.seek(previous.position)
+            }
+        }
+        if let requested=requestedRow.removeValue(forKey:s) {page.show(requested)}
+        else if let previous,let incoming=ids.first(where:{!previous.ids.contains($0) && wins[$0]?.bundle==SafariDiscovery.bundle}) {
             // Safari can open on a different display before it gets focus.
             page.show(incoming)
         } else if wins[active]?.app.isActive==true {page.includeNewFront(active,previous:previous)}
-        if c.continuous != false && canCapture && page.overflow && zoom[s]==nil {
-            if let previous,Set(previous.ids)==Set(ids),previous.count==count,previous.first==page.first {
-                page.position=previous.position
-            }
+        if smooth && (page.overflow || page.customized || ids.count>1) {
             if previous?.ids != ids || previous?.count != count || previous?.heights != page.heights {discardSheet(s)}
             pages[s]=page;continuousLayout(d,page);return
         }

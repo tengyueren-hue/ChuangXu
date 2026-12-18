@@ -30,7 +30,7 @@ struct Panel:View {
     @ViewState var filter=""
 
     static let sections:[(String,String,Color,String)]=[
-        ("布局","rectangle.split.2x2.fill",.blue,"分栏 分行 网格 侧栏 间距 比例 屏幕 滑动 自动平铺"),
+        ("布局","rectangle.split.2x2.fill",.blue,"分栏 分行 网格 侧栏 间距 比例 屏幕 滑动 自动平铺 连续滚动 行高 恢复布局"),
         ("窗口总览","macwindow.on.rectangle",.indigo,"窗口 工作区 切换 排列 堆叠"),
         ("通用","gearshape.fill",.gray,"启动 外观 主题 权限 录屏 登录"),
         ("快捷键","keyboard.fill",.purple,"键盘 改键 速查"),
@@ -72,6 +72,13 @@ struct Panel:View {
             Toggle("本屏自动平铺",isOn:Binding(get:{c.tiles},set:{v in e.change(d.id){$0.autoTile=v}}))
         }
     }
+    var restoreLayout:some View {
+        Button {e.resetLayout(d.id)} label:{
+            Label("恢复布局",systemImage:"arrow.counterclockwise")
+        }
+        .buttonStyle(.bordered).fixedSize()
+        .help("按「"+d.name+"」的当前布局恢复窗口尺寸，保留窗口顺序、数量上限和间距。")
+    }
     func quickAction(_ label:String,_ icon:String,_ on:Bool=false,_ perform:@escaping ()->Void)->some View {
         Button(action:perform){
             VStack(spacing:5){
@@ -103,11 +110,17 @@ struct Panel:View {
                     displayRow
                     if !c.tiles {caption("本屏手动摆放，开启后按以下布局排列。")}
                     preview
-                    HStack{Text(c.style.rawValue).font(.headline);Spacer();caption(previewLabel)}
+                    HStack{
+                        Text(c.style.rawValue).font(.headline)
+                        caption(previewLabel)
+                        Spacer(minLength:4)
+                        restoreLayout
+                    }
                     styles
                     counts
                     HStack(spacing:6){
                         quickAction("重排","arrow.clockwise"){e.action(9)}.disabled(!e.enabled || !c.tiles)
+                            .help("保留手动调整的比例，重排所有已开启自动平铺的屏幕。")
                         quickAction("高亮","rectangle.inset.filled",e.prefs.border){e.prefs.border.toggle();e.tile()}
                         quickAction("悬停激活","cursorarrow.motionlines",e.prefs.hover){e.prefs.hover.toggle()}
                         quickAction("防窥","circle.lefthalf.filled",e.prefs.dim){e.prefs.dim.toggle();e.tile()}
@@ -171,7 +184,10 @@ struct Panel:View {
                 HStack{
                     Text(Self.sections[e.page].0).font(.system(size:23,weight:.bold))
                     Spacer()
-                    if e.enabled {Button("重新排列"){e.action(9)}} else {Text("预览模式").foregroundStyle(.secondary)}
+                    if e.page==0 {restoreLayout}
+                    if e.enabled {
+                        Button("重新排列"){e.action(9)}.help("保留手动调整的比例，重排所有已开启自动平铺的屏幕。")
+                    } else {Text("预览模式").foregroundStyle(.secondary)}
                 }.padding(.horizontal,28).padding(.top,35).padding(.bottom,18)
                 if [0,1,4,5,6].contains(e.page){displayRow.padding(.horizontal,28).padding(.bottom,15)}
                 Divider()
@@ -228,7 +244,7 @@ struct Panel:View {
         HStack {
             Button("上一行"){e.turn(d.id,-1)}.disabled(page.position<=0)
             Spacer();Text(page.label).monospacedDigit();Spacer()
-            Button("下一行"){e.turn(d.id,1)}.disabled(page.position>=CGFloat(page.ids.count-page.count))
+            Button("下一行"){e.turn(d.id,1)}.disabled(page.position>=page.maxPosition)
         }
     }
     func sample(_ count:Int)->Plan? {
@@ -322,7 +338,7 @@ struct Panel:View {
         if !live {caption(d.estimated ? "离线预设 · 预览尺寸为示意，接入后按实际可用区域重算。":"离线预设 · 已按上次连接的尺寸预览。")}
         else {caption("\(Int(d.visible.width)) × \(Int(d.visible.height)) pt 可用区域   ·   "+(e.enabled && c.tiles ? "当前 \(rows.count) 个区块":"预览")+"   ·   本屏独立保存")}
         SectionCard("布局方式"){styles;Divider();Text(e.scrolling(d.id) ? "每屏显示":"窗口上限").font(.headline);counts}
-        if live,e.scrolling(d.id),let page=e.pages[d.id],page.heights.count>1,
+        if live,e.scrolling(d.id),let page=e.pages[d.id],!page.customized,page.heights.count>1,
            let low=page.heights.min(),let high=page.heights.max(),high-low>1 {
             caption("受窗口最小高度限制，行高已调整为 "+page.heights.map{String(Int($0))}.joined(separator:" / ")+" pt，保留行间距。")
         }
@@ -336,6 +352,11 @@ struct Panel:View {
             caption("此屏分栏为上下排列，与分行共用滑动面板设置。")
         }
         SectionCard("尺寸与间距"){
+        if c.usesRows(on:d.visible) && c.scrollPanel==true && c.continuous != false && e.canCapture {
+            caption("拖动窗口的上边缘或下边缘，单独调整行高。其他窗口大小不变，可上下滚动查看。")
+        } else {
+            caption("拖动窗口边缘时，其他窗口会随之调整，保持整屏平铺。")
+        }
         if c.style == .grid || c.style == .side {
             Picker("主窗口",selection:Binding(get:{c.ratio},set:{v in e.change(d.id){$0.ratio=v;$0.cuts=[:]}})){
                 Text("一半").tag(0.5);Text("60%").tag(0.6);Text("2/3").tag(2.0/3)
@@ -355,13 +376,7 @@ struct Panel:View {
                     caption("连续滚动需要屏幕录制权限来显示窗口局部。画面仅保存在内存中。授权前按整行切换。")
                     Button("授权窗口预览"){e.requestPreview()}
                 } else {caption("每次切换一行，屏幕外的窗口会暂时最小化。")}
-                if let page=e.pages[d.id],page.overflow {
-                    HStack {
-                        Button("上一行"){e.turn(d.id,-1)}.disabled(page.position<=0)
-                        Spacer();Text(page.label).monospacedDigit();Spacer()
-                        Button("下一行"){e.turn(d.id,1)}.disabled(page.position>=CGFloat(page.ids.count-page.count))
-                    }
-                }
+                if let page=e.pages[d.id],page.overflow {pager(page)}
             }
         }
         Picker("新窗口",selection:binding(\.main)){Text("下一个空区块").tag(false);Text("主区块").tag(true)}
@@ -370,7 +385,7 @@ struct Panel:View {
         Picker("移入满屏",selection:binding(\.swap)){Text("交换位置").tag(true);Text("加入堆叠").tag(false)}
         }
         }
-        HStack {Button("恢复等分"){e.change(d.id){$0.cuts=[:];$0.ratio=0.5}};Button("设为新屏幕默认"){var layout=c;layout.autoTile=nil;e.prefs.defaults=layout}}
+        Button("设为新屏幕默认"){var layout=c;layout.autoTile=nil;e.prefs.defaults=layout}
         Button("将本屏布局应用到所有已知屏幕"){
             var layout=c
             for s in displays {
@@ -519,7 +534,7 @@ struct Panel:View {
         }
         SectionCard("拖放与滚动"){
             Label("拖动标题栏，松开即可与目标窗口交换位置。",systemImage:"arrow.left.arrow.right")
-            Label("拖动相邻窗口的边缘，调整两边比例。",systemImage:"arrow.left.and.right")
+            Label("拖动窗口边缘，其他窗口跟随调整。开启连续滚动后可单独调行高。",systemImage:"arrow.left.and.right")
             Label("拖到另一块屏幕，按该屏设置排列。",systemImage:"display.2")
             Label("在行间空隙或右侧滑条滚动，可停在任意位置。",systemImage:"arrow.up.and.down")
         }

@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 enum Style:String,Codable,CaseIterable {
     case grid="网格", columns="分栏", rows="分行", side="侧栏"
@@ -95,6 +96,64 @@ func layout(_ c:Config,_ screen:CGRect,_ mins:[CGSize])->Plan? {
     }
     t.draw(r,mins,adjusted,"\(c.style.rawValue)\(n)",&p)
     return p
+}
+
+// A drag edits the actual split keys, including when fitTiles chose a
+// different style. In a grid the two axes can belong to different groups.
+func resizedLayout(_ config:Config, plan:Plan, index:Int, from old:CGRect, to frame:CGRect, minimums:[CGSize])->Config? {
+    guard let box=plan.boxes[index],plan.boxes.count==minimums.count else{return nil}
+    var result=config
+    for x in [true,false] {
+        func length(_ size:CGSize)->CGFloat {x ? size.width:size.height}
+        func start(_ r:CGRect)->CGFloat {x ? r.minX:r.minY}
+        guard abs(length(frame.size)-length(old.size))>1 else{continue}
+        // Follow a line through the tile's centre. Each split on it divides
+        // off one band from the remaining space, in Tree.draw order.
+        let seams=plan.seams.filter{ s in
+            guard s.horizontal==x else{return false}
+            return x ? (s.region.minY..<s.region.maxY).contains(box.midY)
+                     : (s.region.minX..<s.region.maxX).contains(box.midX)
+        }
+        guard let first=seams.first,let last=seams.last else{continue}
+        var sizes=seams.map{$0.pos-$0.start-config.gap/2}
+        sizes.append(last.span-sizes.last!)
+        func band(_ rect:CGRect)->Int {seams.prefix{$0.pos < (x ? rect.midX:rect.midY)}.count}
+        let k=band(box)
+        var floors=Array(repeating:CGFloat.zero,count:sizes.count)
+        for (i,r) in plan.boxes where first.region.contains(CGPoint(x:r.midX,y:r.midY)) {
+            guard minimums.indices.contains(i) else{return nil}
+            let j=band(r)
+            floors[j]=max(floors[j],length(minimums[i]))
+        }
+        let delta=max(floors[k],length(frame.size)).rounded()-sizes[k]
+        // Keep the stationary edge fixed. At a screen edge all available
+        // neighbours are on the other side. A centred drag can touch both.
+        let leading=start(old)-start(frame)
+        let before:CGFloat=k==0 ? 0 : k==sizes.count-1 ? delta :
+            max(min(0,delta),min(max(0,delta),leading.rounded()))
+        func share(_ range:Range<Int>,_ amount:CGFloat)->CGFloat {
+            // The least flexible neighbours reach their minimum first.
+            // Redistribute their unconsumed share among the remaining ones.
+            let order=range.sorted{sizes[$0]-floors[$0] < sizes[$1]-floors[$1]}
+            var left=amount
+            for (offset,i) in order.enumerated() {
+                let change=(left/CGFloat(order.count-offset)).rounded()
+                let used=min(change,max(0,floor(sizes[i]-floors[i])))
+                sizes[i]-=used;left-=used
+            }
+            return amount-left
+        }
+        let applied=share(0..<k,before)+share((k+1)..<sizes.count,delta-before)
+        guard applied != 0 else{continue}
+        sizes[k]+=applied
+        var span=first.span
+        for (i,seam) in seams.enumerated() {
+            guard span>0 else{return nil}
+            result.cuts[seam.key]=sizes[i]/span
+            span-=sizes[i]+config.gap
+        }
+    }
+    return result==config ? nil:result
 }
 
 // Exhaust the feasible arrangements of the visible windows before stacking.
