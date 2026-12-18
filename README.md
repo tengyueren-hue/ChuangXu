@@ -6,13 +6,21 @@ Apple Silicon 上的 macOS 菜单栏平铺工具，使用 AppKit、SwiftUI 和�
 
 ## 下载安装
 
-在 [GitHub Releases](https://github.com/tengyueren-hue/ChuangXu/releases/tag/v2.3) 下载 `ChuangXu-2.3.dmg`，适用于 M 系列 Mac、macOS 15 及以上。双击磁盘映像，将窗序拖入「应用程序」。
+**[下载窗序 2.5.1 内测版（DMG）](https://github.com/tengyueren-hue/ChuangXu/releases/download/v2.5.1/ChuangXu-2.5.1.dmg)** · [版本说明与 SHA-256](https://github.com/tengyueren-hue/ChuangXu/releases/tag/v2.5.1)
+
+适用于 M 系列 Mac，要求 macOS 15 或更高版本。双击 `ChuangXu-2.5.1.dmg`，将窗序拖入「应用程序」。升级前请先从菜单栏退出旧版，再替换原位置的窗序，打开后可在设置中确认版本为 2.5.1。
 
 此版本使用 Apple Development 开发签名，尚未经过 Apple 公证，首次打开可能被系统拦截。请先核对发布页的 SHA-256，确认来源可信、文件完整后，再参考 [Apple 官方说明](https://support.apple.com/zh-cn/102445)。如果系统提示文件损坏或含恶意软件，请停止安装。
 
 ## 开始使用
 
 从用户的「应用程序」打开窗序，点击菜单栏四格图标。首次使用请点「授权辅助功能」，在系统设置中允许窗序。授权后自动平铺。如有其他平铺工具或处于暂停状态，返回面板点击「退出 Shoji 并接管」或「开启自动平铺」。接管只向 com.ankursehrawat.shoji 请求正常退出。它再次运行时，窗序会暂停。
+
+## 2.5.1 横向滑动与窗口缩放
+
+- 横屏分栏可开启「横向滑动」。在底部滑条或栏间用触控板左右滑，也可上下滚动鼠标滚轮。授权窗口预览后默认连续滚动，减少窗口从程序坞还原时的跳变。
+- 可选行数和栏数按实际窗口尺寸计算。放不下时会显示原因。拖动边缘可调整窗口大小，点「恢复布局」可恢复本屏预设尺寸。
+- 修复 Safari 启动、新建窗口和从程序坞恢复时偶尔没有自动平铺的问题。
 
 ## 2.3 按屏幕更新布局
 
