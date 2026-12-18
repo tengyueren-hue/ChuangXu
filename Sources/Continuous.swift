@@ -147,6 +147,7 @@ final class SheetRenderer:NSObject {
     var capturing=false
     var ids=[ID]()
     var constrained=Set<ID>()
+    var edgeCorrections=[ID:Int]()
     var disabled=false
     weak var rail:PageRail?
     var canvas:NSPanel?
@@ -474,6 +475,9 @@ extension Engine {
             restorePanelWindow(page.ids[k],to:doc.box(k))
         }
         setPanelVisibility(page.ids,shown)
+        // A display change or a one-off app correction can dislodge a
+        // parked window. Suppress retries only until it is visible again.
+        renderer.constrained.subtract(shown)
         var plan=Plan(),rows=[[ID]]()
         for k in whole {
             let id=page.ids[k],box=doc.box(k)

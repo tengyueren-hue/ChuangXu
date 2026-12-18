@@ -44,7 +44,7 @@ func testRowTrack(){
 func testPortraitResize(_ e:Engine,_ display:Monitor){
     let s=display.id
     let savedOrder=e.order
-    e.change(s){$0=Config();$0.style = .rows;$0.limit=4;$0.scrollPanel=true;$0.continuous=true;$0.gap=10}
+    e.change(s){$0=Config();$0.style = .rows;$0.limit=4;$0.scrollPanel=true;$0.gap=10}
     let baseline=e.order.map{e.wins[$0]!.rect}
     let a=e.wins[e.order[0]]!
     let b=e.wins[e.order[1]]!
@@ -81,7 +81,11 @@ func testPortraitResize(_ e:Engine,_ display:Monitor){
     e.action(27)
     precondition(a.rect.height>initial.height && b.rect==baseline[1].offsetBy(dx:0,dy:a.rect.height-initial.height))
     e.action(10)
-    e.change(s){$0.continuous=false}
+    let captureAllowed=e.canCapture
+    defer {e.canCapture=captureAllowed}
+    e.canCapture=false
+    e.layout.invalidate(s);e.tile()
+    precondition(e.renderers[s]==nil && e.pages[s]?.count==4)
     a.move(enlarged)
     e.previewResize(a,from:initial,to:a.rect)
     precondition(b.rect.height==baseline[1].height-30)

@@ -12,7 +12,6 @@ struct Config:Codable,Equatable {
     var autoTile:Bool?
     var tiles:Bool {autoTile != false}
     var scrollPanel:Bool?
-    var continuous:Bool?
     var cuts=[String:Double]()
     mutating func copyInsets(_ c:Config){top=c.top;bottom=c.bottom;left=c.left;right=c.right}
     var supportsPanel:Bool {style == .columns || style == .rows}

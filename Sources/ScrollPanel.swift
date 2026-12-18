@@ -146,7 +146,7 @@ extension Engine {
         return c.tiles && c.scrollPanel==true && c.supportsPanel
     }
     func continuousRows(_ s:String)->Bool {
-        scrolling(s) && canCapture && config(s).continuous != false && zoom[s]==nil
+        scrolling(s) && canCapture && zoom[s]==nil
     }
     func scroll(_ event:NSEvent) {
         let p=pointer

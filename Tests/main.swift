@@ -58,6 +58,41 @@ do {
     print("Exterior edge selection and adjacent-screen exclusion passed")
 }
 do {
+    func display(_ name:String,_ frame:CGRect,_ menu:CGFloat=0)->Monitor {
+        Monitor(id:name,name:name,frame:frame,visible:frame.divided(atDistance:menu,from:.minYEdge).remainder)
+    }
+    let wide=display("wide",CGRect(x:-536,y:-1152,width:2048,height:1152),31)
+    let tall=display("portrait",CGRect(x:1512,y:-1152,width:1080,height:1920),31)
+    let laptop=display("lower",CGRect(x:0,y:0,width:1512,height:982),34)
+    let screens=[wide,tall,laptop]
+    let target=EdgeParking.target(for:CGSize(width:1012,height:1105),on:wide,among:screens)!
+    precondition(target.minX == -1547 && target.minY == -32)
+    for titleBar:CGFloat in [32,38,46,64] {
+        let actual=target.offsetBy(dx:0,dy:32-titleBar)
+        precondition(EdgeParking.accepts(actual,for:target,on:wide,among:screens))
+        precondition(EdgeParking.matches(actual,target)==(titleBar==32))
+        for offset:CGFloat in [-1,1] {
+            precondition(!EdgeParking.accepts(actual.offsetBy(dx:offset,dy:0),for:target,on:wide,among:screens))
+        }
+    }
+    // The requested rectangle is clear, but a taller title bar can move the
+    // window into a neighbouring monitor that ends just above that corner.
+    let neighbor=display("offset",CGRect(x:-1560,y:-1064,width:1024,height:1024))
+    let adjusted=target.offsetBy(dx:0,dy:-14)
+    let corner=CGRect(x:-536,y:-1105,width:1012,height:1105)
+    let entry=EdgeParking(pid:1,home:corner.offsetBy(dx:8,dy:-8),parked:target)
+    precondition(entry.clamped(corner,to:wide.visible))
+    precondition(!entry.clamped(entry.home,to:wide.visible))
+    precondition(!entry.clamped(corner.offsetBy(dx:1,dy:0),to:wide.visible))
+    precondition(!entry.clamped(corner.insetBy(dx:0,dy:8),to:wide.visible))
+    let right=EdgeParking(pid:1,home:corner,parked:EdgeParking.target(for:corner.size,on:wide,among:[wide])!)
+    precondition(right.clamped(corner.offsetBy(dx:1036,dy:0),to:wide.visible))
+    precondition(EdgeParking.accepts(target,for:target,on:wide,among:screens+[neighbor]))
+    precondition(!EdgeParking.accepts(adjusted,for:target,on:wide,among:screens+[neighbor]))
+    precondition(!EdgeParking.accepts(target.insetBy(dx:0,dy:5),for:target,on:wide,among:screens))
+    print("Horizontal edge parking accepts title-bar adjustments without relaxing recovery or leaking onto other screens")
+}
+do {
     var c=Config()
     let portrait=CGRect(x:1512,y:-1121,width:1080,height:1889)
     let landscape=CGRect(x:0,y:0,width:2048,height:1121)
@@ -337,7 +372,11 @@ if ds.count>=3 {
     print("Manual display persisted, cross-display drop both ways and re-enable passed")
 }
 for w in ws {w.screen=d.id}
-e.change(d.id){$0=Config();$0.style = .rows;$0.limit=2;$0.scrollPanel=true;$0.continuous=false}
+let legacyPanel=try legacyPanelConfig()
+let captureAllowed=e.canCapture
+e.canCapture=false
+e.change(d.id){$0=legacyPanel}
+precondition(e.scrolling(d.id) && !e.continuousRows(d.id) && e.renderers[d.id]==nil)
 for first in [0,1,2,1,0] {
     let delta=first-e.pages[d.id]!.first
     if delta != 0 {e.turn(d.id,delta)}
@@ -362,9 +401,11 @@ precondition(Set(onscreen().map{$0.0}).isSuperset(of:ids))
 e.change(d.id){$0.autoTile=true}
 precondition(e.pages[d.id]?.count==2 && e.panelHidden.count==2)
 print("Manual mode restored all panel windows and preserved layout")
+e.canCapture=captureAllowed
 if e.canCapture {
     func waitFor(_ duration:Double){RunLoop.main.run(until:Date().addingTimeInterval(duration))}
-    e.change(d.id){$0.continuous=true}
+    e.change(d.id){$0=legacyPanel}
+    precondition(e.continuousRows(d.id) && e.renderers[d.id] != nil)
     waitFor(0.8)
     // Reproduce an interrupted minimization. The pending handoff must not
     // trust a cached hidden marker when the native window is visible again.
@@ -404,7 +445,7 @@ if e.canCapture {
         e.change(d.id){$0.autoTile=false}
         precondition(e.edgeRows.isEmpty)
         for w in ws {w.screen=outer.id}
-        e.change(outer.id){$0=Config();$0.style = .rows;$0.limit=3;$0.scrollPanel=true;$0.continuous=true}
+        e.change(outer.id){$0=Config();$0.style = .rows;$0.limit=3;$0.scrollPanel=true}
         waitFor(0.65)
         let sheet=e.renderers[outer.id]!
         func stopAt(_ offset:CGFloat,_ count:Int){
@@ -460,6 +501,7 @@ if e.canCapture {
         testLandscapePanel(e,wide)
     }
 } else {print("SKIP continuous native test: capture unavailable")}
+precondition(e.canCapture==captureAllowed)
 e.pause(true)
 precondition(e.layout.revisions.isEmpty && e.overlays.panels.isEmpty && e.renderers.isEmpty)
 Thread.sleep(forTimeInterval:0.6)

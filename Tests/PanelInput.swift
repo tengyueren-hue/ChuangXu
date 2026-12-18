@@ -1,5 +1,31 @@
 import Cocoa
 
+// Decode the original format rather than relying on the current encoder to
+// reconstruct an obsolete option. Pass the saved setup into the native test.
+func legacyPanelConfig() throws -> Config {
+    let old="""
+    {"style":"分行","limit":2,"gap":8,"ratio":0.5,"top":0,"bottom":0,"left":0,"right":0,
+     "stack":true,"main":false,"swap":true,"scrollPanel":true,"continuous":false,"cuts":{}}
+    """
+    let json="""
+    {"screens":{"portrait":\(old)},"defaults":\(old),"known":{},
+     "grip":true,"border":true,"hover":false,"dim":false,"mods":0,
+     "excluded":[],"rules":{},"minimum":{},
+     "saved":{"工作":{"config":{"portrait":\(old)},
+                      "slots":[{"app":"fixture","screen":"portrait","tile":1}]}}}
+    """
+    let prefs=try JSONDecoder().decode(Settings.self,from:Data(json.utf8))
+    let setup=prefs.saved["工作"]!,restored=setup.config["portrait"]!
+    precondition(restored==Config(style:.rows,limit:2,scrollPanel:true))
+    precondition(prefs.screens["portrait"]==restored && prefs.defaults==restored)
+    precondition(setup.slots.count==1 && setup.slots[0].app=="fixture")
+    precondition(setup.slots[0].screen=="portrait" && setup.slots[0].tile==1)
+    let saved=try JSONEncoder().encode(prefs)
+    precondition(!String(decoding:saved,as:UTF8.self).contains("\"continuous\""))
+    print("Legacy screen, default and saved setup decoded without obsolete scrolling preference")
+    return restored
+}
+
 private func wheel(_ x:Int32,_ y:Int32,unit:CGScrollEventUnit = .pixel,phase:Int64=0)->NSEvent {
     let event=CGEvent(scrollWheelEvent2Source:nil,units:unit,wheelCount:2,wheel1:y,wheel2:x,wheel3:0)!
     event.setIntegerValueField(.scrollWheelEventScrollPhase,value:phase)
@@ -39,26 +65,54 @@ func testLandscapePanel(_ e:Engine,_ d:Monitor) {
     for id in e.order {e.wins[id]!.screen=s}
     e.active=e.order[0]
     func wait(_ seconds:Double){RunLoop.main.run(until:Date().addingTimeInterval(seconds))}
-    func settle(_ offset:CGFloat) {
+    func settle(_ offset:CGFloat,count:Int=2) {
+        let target=e.sheet(d,e.pages[s]!)
+        let canPark=count>1 && target.page.ids.indices.allSatisfy {
+            EdgeParking.target(for:target.box($0).size,on:d,among:e.screens) != nil
+        }
         let until=Date().addingTimeInterval(4)
-        while e.renderers[s]?.busy==true && Date()<until {wait(0.025)}
+        while e.renderers[s]?.busy==true && Date()<until {
+            if canPark {precondition(e.renderers[s]?.waitingForAX==false)}
+            wait(0.016)
+        }
         let renderer=e.renderers[s]!,doc=renderer.latest!
         precondition(!renderer.busy && renderer.canvas==nil && abs(doc.page.position-offset)<0.0001)
-        precondition(doc.page.horizontal && e.pages[s]?.count==2 && e.capacity(d).selected==2)
+        precondition(doc.page.horizontal && e.pages[s]?.count==count && e.capacity(d).selected==count)
         let expected=Set(doc.whole.map{doc.page.ids[$0]})
         precondition(Set(e.panelHidden.keys)==Set(e.order).subtracting(expected))
+        if canPark {precondition(Set(e.edgeRows.keys)==Set(e.panelHidden.keys))}
         for k in doc.whole {
             let id=doc.page.ids[k],rect=axRect(e.wins[id]!.el)!
+            precondition(get(e.wins[id]!.el,"AXMinimized") as? Bool==false)
             precondition(closeEnough(rect,doc.box(k)) && d.visible.contains(rect))
         }
-        for value in e.edgeRows.values {
-            precondition(e.screens.allSatisfy{$0.id==s || !$0.frame.intersects(value.parked)})
+        for (id,value) in e.edgeRows {
+            let w=e.wins[id]!,rect=axRect(w.el)!
+            precondition(!expected.contains(id) && get(w.el,"AXMinimized") as? Bool==false)
+            precondition(EdgeParking.matches(rect,value.parked) && d.frame.intersection(rect).width<=1)
+            precondition(e.screens.allSatisfy{$0.id==s || !$0.frame.intersects(rect)})
         }
     }
-    e.change(s){$0=Config(style:.columns,limit:2,scrollPanel:true,continuous:true)}
+    e.change(s){$0=Config(style:.columns,limit:2,scrollPanel:true)}
     wait(0.45)
     e.scrollTo(s,0);settle(0)
     let rail=e.renderers[s]!.rail!
+    // A displacement in a previous gesture must not send this window to
+    // the Dock every time it leaves the viewport from now on.
+    let displaced=e.order[3]
+    if let entry=e.edgeRows[displaced],let w=e.wins[displaced] {
+        var corner=entry.parked
+        corner.origin.x=corner.minX<d.visible.minX ? d.visible.minX:d.visible.maxX-corner.width
+        corner.origin.y=d.visible.maxY-corner.height
+        for _ in 0..<2 {
+            w.move(corner)
+            precondition(e.retryEdge(w,entry,at:axRect(w.el)!))
+            precondition(EdgeParking.matches(axRect(w.el)!,entry.parked))
+        }
+        precondition(!e.retryEdge(w,entry,at:corner))
+        print("Background window re-parked after Dock clamp, repeat correction bounded")
+    }
+    e.renderers[s]!.constrained.insert(displaced)
     precondition(rail.bounds.width>rail.bounds.height)
     let first=e.renderers[s]!.latest!
     e.input(wheel(0,-1,unit:.line),s)
@@ -72,7 +126,9 @@ func testLandscapePanel(_ e:Engine,_ d:Monitor) {
     e.scrollTo(s,1.75);wait(0.05)
     e.scrollTo(s,0.5);settle(0.5)
     precondition(e.renderers[s]?.rail===rail && e.renderers[s]?.panels.count==2)
+    precondition(e.renderers[s]!.constrained.contains(displaced))
     e.focus(e.order[3]);settle(2)
+    precondition(!e.renderers[s]!.constrained.contains(displaced))
     e.turn(s,-1);settle(1)
     e.focus(e.order[0]);settle(0)
     let original=e.wins[e.order[0]]!.rect,right=e.wins[e.order[1]]!.rect
@@ -82,7 +138,23 @@ func testLandscapePanel(_ e:Engine,_ d:Monitor) {
     precondition(e.capacity(d).selected==nil)
     e.action(10);settle(0)
     precondition(e.wins[e.order[0]]!.rect==original && e.wins[e.order[1]]!.rect==right)
-    e.change(s){$0.continuous=false}
+    // Between single columns there are only previews. The focused fixture
+    // may need the Dock here, but either preview must restore its real window.
+    e.change(s){$0.limit=1}
+    settle(0,count:1)
+    e.scrollTo(s,0.5);settle(0.5,count:1)
+    let strip=e.renderers[s]!,partial=strip.latest!
+    precondition(partial.whole.isEmpty && partial.slices==[0,1] && strip.panels.count==2)
+    let preview=strip.panels.last!.contentView as! SliceView
+    preview.hit?(CGPoint(x:preview.bounds.midX,y:preview.bounds.midY))
+    settle(1,count:1)
+    precondition(e.active==e.order[1] && strip.panels.isEmpty)
+    e.focus(e.order[0]);settle(0,count:1)
+    precondition(e.active==e.order[0] && strip.panels.isEmpty)
+    let captureAllowed=e.canCapture
+    defer {e.canCapture=captureAllowed}
+    e.canCapture=false
+    e.change(s){$0.limit=2}
     wait(0.45)
     precondition(e.renderers[s]==nil && e.pages[s]?.horizontal==true)
     e.input(wheel(-48,0),s);wait(0.65)

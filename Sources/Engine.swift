@@ -354,6 +354,7 @@ final class Engine:ObservableObject {
         } else if ds.map(\.visible) != screens.map(\.visible) {
             // Dock icons can change the usable area on just one display.
             // Leave scroll position and parked windows on other displays alone.
+            for renderer in renderers.values {renderer.edgeCorrections.removeAll()}
             for (old,d) in zip(screens,ds) where old.visible != d.visible {
                 restoreEdges(d.id);discardSheet(d.id);layout.invalidate(d.id)
                 prefs.known[d.id]=d
@@ -373,6 +374,10 @@ final class Engine:ObservableObject {
         for (id,_,rect) in list {
             guard let entry=edgeRows[id],!EdgeParking.matches(rect,entry.parked),
                   let w=panelHidden[id],let real=axRect(w.el),!EdgeParking.matches(real,entry.parked) else{continue}
+            // A background app can be first in the CG list during Dock
+            // transitions. Check activation before treating it as user focus.
+            if drag==nil,NSEvent.pressedMouseButtons==0,!w.app.isActive,
+               retryEdge(w,entry,at:real) {continue}
             // The application or the user moved the window back independently.
             renderers[w.screen]?.constrained.insert(id)
             edgeRows[id]=nil;edgeJournal[id]=nil;panelHidden[id]=nil;w.rect=real

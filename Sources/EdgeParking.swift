@@ -23,15 +23,59 @@ struct EdgeParking:Codable {
         abs(frame.minX-target.minX)<0.51 && abs(frame.maxX-target.maxX)<0.51 &&
         abs(frame.minY-target.minY)<0.51 && abs(frame.height-target.height)<1
     }
+
+    // Some apps keep a taller title bar on screen. Accept that adjustment
+    // only during placement. Subsequent moves and recovery must match the
+    // recorded position exactly so a user move is never undone.
+    static func accepts(_ frame:CGRect,for target:CGRect,on d:Monitor,among screens:[Monitor])->Bool {
+        var adjusted=target
+        adjusted.origin.y=frame.minY
+        return matches(frame,adjusted) && frame.minY<=target.minY+0.5
+            && safe(frame,on:d,among:screens)
+    }
+
+    static func safe(_ frame:CGRect,on d:Monitor,among screens:[Monitor])->Bool {
+        let exposed=d.frame.intersection(frame)
+        return frame.minY>=d.visible.minY && !exposed.isEmpty && exposed.width<=1
+            && screens.allSatisfy{$0.id==d.id || !$0.frame.intersects(frame)}
+    }
+
+    // Some apps clamp every window to the work area when the Dock changes
+    // on another display. Recognize only that exact, size-preserving move.
+    func clamped(_ frame:CGRect,to area:CGRect)->Bool {
+        guard parked.width<=area.width,parked.height<=area.height else{return false}
+        var corner=parked
+        corner.origin.x=min(max(area.minX,parked.minX),area.maxX-parked.width)
+        corner.origin.y=min(max(area.minY,parked.minY),area.maxY-parked.height)
+        return Self.matches(frame,corner)
+    }
 }
 
 extension Engine {
+    func retryEdge(_ w:Win,_ entry:EdgeParking,at frame:CGRect)->Bool {
+        // The Dock can grow and shrink between two screen checks. Allow
+        // both corrections, but never loop against a persistent constraint.
+        guard let renderer=renderers[w.screen],!renderer.busy,
+              let d=screens.first(where:{$0.id==w.screen}),
+              entry.clamped(frame,to:d.visible),
+              EdgeParking.safe(entry.parked,on:d,among:screens),
+              renderer.edgeCorrections[w.id,default:0]<2 else{return false}
+        renderer.edgeCorrections[w.id,default:0]+=1
+        w.rect=frame
+        w.move(entry.parked)
+        return EdgeParking.matches(w.rect,entry.parked)
+    }
+
     // Only change position once the gesture has stopped, behind the canvas.
     // If an app constrains its frame, fall back to normal minimization.
     func parkRows(_ doc:Sheet,on d:Monitor) {
         let shown=Set(doc.whole)
         for i in doc.page.ids.indices where !shown.contains(i) {
             let id=doc.page.ids[i]
+            // When switching from discrete mode a Dock request may already
+            // be in flight while AXMinimized still reads false. Only revisit
+            // those hidden windows at the end of a gesture, behind the canvas.
+            if panelHidden[id] != nil && renderers[d.id]?.canvas==nil {continue}
             guard edgeRows[id]==nil,let w=wins[id],w.screen==d.id,
                   get(w.el,"AXMinimized") as? Bool==false else{continue}
             // A previous Dock request can be superseded while changing modes
@@ -43,16 +87,19 @@ extension Engine {
             // take keyboard focus. Let the system handle the focused window.
             if shown.isEmpty && w.app.isActive && focusedWindow(w.app)==id {continue}
             let home=w.rect
-            let entry=EdgeParking(pid:w.app.processIdentifier,home:home,parked:target)
-            edgeJournal[id]=entry
+            edgeJournal[id]=EdgeParking(pid:w.app.processIdentifier,home:home,parked:target)
             w.move(target)
-            guard let actual=axRect(w.el),EdgeParking.matches(actual,target) else{
+            guard let actual=axRect(w.el),EdgeParking.accepts(actual,for:target,on:d,among:screens) else{
                 renderers[d.id]?.constrained.insert(id)
                 w.rect=axRect(w.el) ?? w.rect
                 w.move(home)
                 if let frame=axRect(w.el),!EdgeParking.matches(frame,target) {edgeJournal[id]=nil}
                 continue
             }
+            let entry=EdgeParking(pid:w.app.processIdentifier,home:home,parked:actual)
+            if actual != target {edgeJournal[id]=entry}
+            w.rect=actual
+            renderers[d.id]?.edgeCorrections[id]=nil
             edgeRows[id]=entry
             panelHidden[id]=w
             panelGrace[id]=nil
@@ -104,7 +151,8 @@ extension Engine {
     func revealActivatedRow(_ app:NSRunningApplication)->Bool {
         let pid=app.processIdentifier
         guard app.isActive,edgeRows.values.contains(where:{$0.pid==pid}),
-              let id=focusedWindow(app),edgeRows[id]?.pid==pid,wins[id] != nil else{return false}
+              let id=focusedWindow(app),edgeRows[id]?.pid==pid,let w=wins[id],
+              renderers[w.screen]?.busy != true else{return false}
         focus(id)
         return true
     }

@@ -277,31 +277,22 @@ struct Panel:View {
     }
     @ViewBuilder var panelControls:some View {
         if c.supportsPanel {
-            HStack {
-                Toggle(isOn:Binding(get:{c.scrollPanel==true},set:{v in e.change(d.id){$0.scrollPanel=v}})){
-                    Label(horizontal ? "横向滑动":"纵向滑动",systemImage:horizontal ? "arrow.left.arrow.right":"arrow.up.arrow.down")
-                }.help("仅对「"+d.name+"」开启滑动面板。"+scrollHint)
-                Spacer()
-                Toggle("连续滚动",isOn:Binding(get:{panelEnabled && c.continuous != false},set:{v in e.change(d.id){$0.continuous=v}}))
-                    .disabled(!panelEnabled)
-                    .help(horizontal ? "打开可平滑滚动，关闭后按整栏切换。":"打开可平滑滚动，关闭后按整行切换。")
-            }
+            Toggle(isOn:Binding(get:{c.scrollPanel==true},set:{v in e.change(d.id){$0.scrollPanel=v}})){
+                Label(horizontal ? "横向滑动":"纵向滑动",systemImage:horizontal ? "arrow.left.arrow.right":"arrow.up.arrow.down")
+                    .frame(maxWidth:.infinity,alignment:.leading)
+            }.help("仅对「"+d.name+"」开启滑动面板。"+scrollHint)
             if panelEnabled {
-                if c.continuous != false && !e.canCapture {
+                if !e.canCapture {
                     HStack {
                         caption(horizontal ? "未授权录屏，暂按整栏切换。":"未授权录屏，暂按整行切换。")
                         Spacer()
                         Button("授权窗口预览"){e.requestPreview()}.buttonStyle(.borderedProminent)
                     }
-                    if detail {caption("连续滚动需要屏幕录制权限来显示窗口局部。画面仅保存在内存中。")}
+                    if detail {caption("授权后可连续滚动，窗口预览仅保存在内存中。")}
                 }
                 caption(scrollHint)
-                if detail {
-                    if c.continuous != false && e.canCapture {
-                        caption("可停在任意位置。点按部分露出的窗口即可完整显示。")
-                    } else if c.continuous == false {
-                        caption((horizontal ? "每次切换一栏":"每次切换一行")+"，屏幕外的窗口会暂时最小化。")
-                    }
+                if detail && e.canCapture {
+                    caption("可停在任意位置。点按部分露出的窗口即可完整显示。")
                 }
                 if let page=e.pages[d.id],page.overflow {pager(page)}
             }
@@ -445,7 +436,7 @@ struct Panel:View {
             caption("此屏分栏为上下排列，与分行共用滑动面板设置。")
         }
         SectionCard("尺寸与间距"){
-        if panelEnabled && c.continuous != false && e.canCapture {
+        if panelEnabled && e.canCapture {
             caption(horizontal ? "拖动窗口的左边缘或右边缘，单独调整栏宽。其他窗口大小不变，可左右滚动查看。":"拖动窗口的上边缘或下边缘，单独调整行高。其他窗口大小不变，可上下滚动查看。")
         } else {
             caption("拖动窗口边缘时，其他窗口会随之调整，保持整屏平铺。")
