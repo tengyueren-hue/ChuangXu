@@ -2,6 +2,10 @@
 
 ## 未发布
 
+## [2.5.3](https://github.com/tengyueren-hue/ChuangXu/releases/tag/v2.5.3) · 2026-12-30
+
+内测版，构建号 26。适用于搭载 Apple 芯片并运行 macOS 15 或更高版本的 Mac。使用 Apple Development 开发签名，未经 Apple 公证。
+
 - 修复关闭腾讯会议成员面板等侧栏后，当前窗口缩小并留下空白的问题。窗序会按原平铺或专注尺寸恢复窗口，普通点击不再调整分栏比例。
 
 ## [2.5.2](https://github.com/tengyueren-hue/ChuangXu/releases/tag/v2.5.2) · 2026-12-18

@@ -1,6 +1,6 @@
 # 窗序　让 Mac 上的每块屏幕各有排法
 
-**[下载窗序 2.5.2 内测版（DMG）](https://github.com/tengyueren-hue/ChuangXu/releases/download/v2.5.2/ChuangXu-2.5.2.dmg)** · [使用指南](Docs/使用指南.md) · [更新日志](CHANGELOG.md) · [所有版本](https://github.com/tengyueren-hue/ChuangXu/releases)
+**[下载窗序 2.5.3 内测版（DMG）](https://github.com/tengyueren-hue/ChuangXu/releases/download/v2.5.3/ChuangXu-2.5.3.dmg)** · [使用指南](Docs/使用指南.md) · [更新日志](CHANGELOG.md) · [所有版本](https://github.com/tengyueren-hue/ChuangXu/releases)
 
 以前我把一个窗口拖到副屏，往往得拖三次。
 
@@ -36,9 +36,9 @@
 
 ## 下载安装
 
-适用于 **M 系列 Mac，macOS 15 及以上**。当前内测版使用 Apple Development 开发签名，尚未经过 Apple 公证。安装前请核对[版本说明与 SHA-256](https://github.com/tengyueren-hue/ChuangXu/releases/tag/v2.5.2)。若首次打开被系统拦截，请参考 [Apple 官方说明](https://support.apple.com/zh-cn/102445)。如果系统提示文件损坏或含恶意软件，请停止安装。
+适用于 **M 系列 Mac，macOS 15 及以上**。当前内测版使用 Apple Development 开发签名，尚未经过 Apple 公证。安装前请核对[版本说明与 SHA-256](https://github.com/tengyueren-hue/ChuangXu/releases/tag/v2.5.3)。若首次打开被系统拦截，请参考 [Apple 官方说明](https://support.apple.com/zh-cn/102445)。如果系统提示文件损坏或含恶意软件，请停止安装。
 
-1. 打开下载的 `ChuangXu-2.5.2.dmg`，将窗序拖入「应用程序」。升级前请先从菜单栏退出旧版，再替换原位置的窗序。
+1. 打开下载的 `ChuangXu-2.5.3.dmg`，将窗序拖入「应用程序」。升级前请先从菜单栏退出旧版，再替换原位置的窗序。
 2. 打开窗序，点击菜单栏的四格图标，按提示授权「辅助功能」，让窗序可以移动和调整窗口。
 3. 选一块屏幕，开启「本屏自动平铺」。想连续滑动，再点「授权窗口预览」并允许屏幕录制。未授权时仍可整行或整栏切换。
 
