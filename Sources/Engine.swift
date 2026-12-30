@@ -94,6 +94,7 @@ final class Engine:ObservableObject {
     var actualStyle=[String:Style]()
     var sessionMin=[ID:(screen:String,area:CGSize,size:CGSize)]()
     var timer:Timer?, last="", drag:(ID,CGRect,Bool)?
+    private var pointerDragged=false
     private var dragConfirmed=false, nextProbe=0.0
     private var hoverMonitor:Any?, activationMonitor:NSObjectProtocol?
     private var candidate:ID=0, dwell:DispatchWorkItem?, activation:DispatchWorkItem?
@@ -245,12 +246,13 @@ final class Engine:ObservableObject {
             let point=event.cgEvent?.location ?? self.pointer
             guard let id=self.resizeCandidate(at:point,in:onscreen()),let w=self.wins[id] else{return}
             self.edgeDrag = !w.rect.insetBy(dx:10,dy:10).contains(point)
-            self.dragConfirmed=false;self.nextProbe=0;self.dwell?.cancel();self.candidate=0
+            self.pointerDragged=false;self.dragConfirmed=false;self.nextProbe=0;self.dwell?.cancel();self.candidate=0
             self.releasePoint=nil;self.drag=(id,w.rect,event.modifierFlags.contains(.command))
         }
         mouseDrag=NSEvent.addGlobalMonitorForEvents(matching:.leftMouseDragged){[weak self] event in
             guard let self,let (id,old,_)=self.drag,let w=self.wins[id] else{return}
             let point=event.cgEvent?.location ?? self.pointer
+            self.pointerDragged=true
             if self.edgeDrag && !self.dragConfirmed {
                 let now=CACurrentMediaTime()
                 guard now>=self.nextProbe else{return}
@@ -393,6 +395,7 @@ final class Engine:ObservableObject {
             if renderers.values.contains(where:{$0.moving}) {return}
             if drag==nil,let i=resizeCandidate(at:pointer,in:list),let w=wins[i]{
                 edgeDrag = !w.rect.insetBy(dx:10,dy:10).contains(pointer)
+                pointerDragged=false
                 drag=(i,w.rect,NSEvent.modifierFlags.contains(.command))
             }
             return
@@ -408,7 +411,7 @@ final class Engine:ObservableObject {
                 return
             }
             let unchanged=list.first(where:{$0.0==id}).map{closeEnough($0.2,old)} ?? false
-            if !unchanged || !old.contains(point),let w=wins[id],let r=axRect(w.el),!closeEnough(r,old) {
+            if pointerDragged, !unchanged || !old.contains(point),let w=wins[id],let r=axRect(w.el),!closeEnough(r,old) {
                 w.rect=r;handleDrop(w,old,cmd || NSEvent.modifierFlags.contains(.command),at:point);return
             }
         }
@@ -557,17 +560,40 @@ final class Engine:ObservableObject {
             }
         }
         if layoutChanged || crossed || last != sig {tile();return}
-        if let w=wins[active],let r=list.first(where:{$0.0==active})?.2,!closeEnough(w.rect,r),!ignored(w) {
-            // Only a real pointer drag can edit the split. Other frame changes
-            // may be macOS animations or constraints imposed by the application.
-            if let real=axRect(w.el),!closeEnough(w.rect,real) {
+        if let w=wins[active],let r=list.first(where:{$0.0==active})?.2,!ignored(w) {
+            if !closeEnough(w.rect,r),let real=axRect(w.el),!closeEnough(w.rect,real) {
                 w.rect=real
-                if let d=nearest(real,screens),d.id != w.screen {w.screen=d.id;tile()}
+                if let d=nearest(real,screens),d.id != w.screen {w.screen=d.id;tile();return}
             }
+            if managedWindow(active) != nil {restoreShrink(w,observed:r)}
         }
         if active != previous {overlays.update(self);objectWillChange.send()}
         if prefs.hover {trackHover(pointer)} else {candidate=0;dwell?.cancel()}
     }
+    // Closing an in-window sidebar can shrink a tile long after reconciliation.
+    // Compare with the plan: a discovery pass may already have cached the shrink.
+    func restoreShrink(_ w:Win,observed:CGRect){
+        let s=w.screen
+        guard panelHidden[w.id]==nil,panelGrace[w.id]==nil,edgeRows[w.id]==nil,
+              config(s).tiles,renderers[s]?.busy != true,
+              let k=groups[s]?.firstIndex(where:{$0.contains(w.id)}),
+              let box=plans[s]?.boxes[k],let display=screens.first(where:{$0.id==s}) else{return}
+        let target=zoom[s]==w.id ? config(s).area(display.visible):box
+        func smaller(_ r:CGRect)->Bool {
+            !closeEnough(r,target) && (r.width < target.width-3 || r.height < target.height-3)
+        }
+        guard smaller(observed),let actual=axRect(w.el),smaller(actual),
+              nearest(actual,screens)?.id==s else{return}
+        // Avoid repeatedly writing a size that an app refuses.
+        if let failed=refusedSize,failed.id==w.id,failed.target==target,
+           closeEnough(failed.frame,actual),CACurrentMediaTime()<failed.until {return}
+        w.rect=actual
+        w.move(target)
+        if smaller(w.rect) {refusedSize=(w.id,target,w.rect,CACurrentMediaTime()+5)}
+        else {refusedSize=nil}
+        overlays.update(self)
+    }
+    private var refusedSize:(id:ID,target:CGRect,frame:CGRect,until:Double)?
     func canReuseWindows(_ entries:[(ID,pid_t,CGRect)])->Bool {
         entries.allSatisfy { id,pid,rect in
             guard let w=wins[id],w.app.processIdentifier==pid,!w.app.isTerminated,

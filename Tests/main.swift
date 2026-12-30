@@ -300,8 +300,20 @@ precondition(!decorations.isEmpty)
 for _ in 0..<20 {e.tile()}
 precondition(e.layout.revisions==revisions && decorations==e.overlays.panels.mapValues{ObjectIdentifier($0)})
 print("20 unchanged refreshes reused all layouts and decorations")
+func checkSidebarClose(_ w:Win){
+    let target=w.rect
+    var narrow=target
+    narrow.size.width *= 0.67
+    w.move(narrow)
+    precondition(w.rect.width < target.width-3)
+    e.restoreShrink(w,observed:w.rect)
+    precondition(closeEnough(axRect(w.el)!,target))
+}
+checkSidebarClose(ws[0])
 e.barAction(11,window:ws[0].id)
 precondition(e.zoom[d.id]==ws[0].id && closeEnough(axRect(ws[0].el)!,e.config(d.id).area(d.visible)))
+checkSidebarClose(ws[0])
+print("Sidebar shrink restored in tiled and zoom modes")
 e.barAction(11,window:ws[0].id)
 precondition(e.zoom[d.id]==nil)
 e.barAction(12,window:ws[0].id)
